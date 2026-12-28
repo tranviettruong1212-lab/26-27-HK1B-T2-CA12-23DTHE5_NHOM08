@@ -1,0 +1,280 @@
+package g08;
+
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.security.SecureRandom;
+import java.text.SimpleDateFormat;
+import java.util.*;
+import java.util.concurrent.*;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+
+/** Server chat đa luồng. Giao thức: mỗi dòng UTF-8 là LỆNH\ttham số... */
+public class Server {
+    static final Path DATA = Paths.get("data");
+    static final String NAME = "[\\p{L}\\p{M}\\p{N}_ -]{1,20}";
+    static final Map<String, Session> online = new ConcurrentHashMap<>();
+    static final Map<String, Room> rooms = new ConcurrentHashMap<>();
+    static final Map<String, String> users = new ConcurrentHashMap<>(); // tên -> salt:hash
+
+    static final Set<Session> all = ConcurrentHashMap.newKeySet();
+    static volatile java.util.function.Consumer<String> sink = System.out::println;
+    static ServerSocket server;
+    static void log(String text) {
+        sink.accept(new SimpleDateFormat("HH:mm:ss").format(new Date()) + "  " + text);
+    }
+
+    static class Room {
+        final String name, secret; // secret rỗng = phòng công khai
+        final Set<Session> members = new HashSet<>();
+        final List<String> history = new ArrayList<>();
+        final Path file;
+        Room(String name, String secret) throws IOException {
+            this.name = name;
+            this.secret = secret;
+            StringBuilder hex = new StringBuilder();
+            for (byte b : name.getBytes(StandardCharsets.UTF_8)) hex.append(String.format("%02x", b));
+            file = DATA.resolve("room_" + hex + ".log");
+            if (Files.exists(file)) history.addAll(Files.readAllLines(file, StandardCharsets.UTF_8));
+        }
+        synchronized void broadcast(String line) {
+            for (Session s : members) s.send(line);
+        }
+        synchronized void updateMembers() {
+            StringBuilder b = new StringBuilder("MEMBERS");
+            for (Session s : members) b.append('\t').append(s.user);
+            broadcast(b.toString());
+        }
+        synchronized void post(String user, String text) throws IOException {
+            String time = new SimpleDateFormat("dd/MM HH:mm").format(new Date());
+            String row = String.join("\u001f", String.valueOf(history.size() + 1), time, user, text);
+            append(file, row);
+            history.add(row);
+            broadcast("MSG\t" + row);
+        }
+        /** Gửi tối đa 50 tin đứng trước tin có mã 'before'. */
+        synchronized String page(String mode, int before) {
+            int end = Math.max(0, Math.min(history.size(), before - 1));
+            StringBuilder b = new StringBuilder("PAGE\t" + mode);
+            for (String row : history.subList(Math.max(0, end - 50), end)) b.append('\t').append(row);
+            return b.toString();
+        }
+    }
+
+    static class Session implements Runnable {
+        final Socket socket;
+        final BlockingQueue<String> queue = new LinkedBlockingQueue<>(500);
+        volatile String user;
+        volatile Room room;
+        long windowStart;
+        int count;
+        Session(Socket socket) { this.socket = socket; }
+
+        /** Không chặn: client quá chậm thì bị ngắt, không làm nghẽn cả phòng. */
+        void send(String line) {
+            if (!queue.offer(line)) close();
+        }
+        void close() {
+            try { socket.close(); } catch (IOException ignored) { }
+        }
+
+        public void run() {
+            Thread writer = new Thread(() -> {
+                try (Writer out = new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8)) {
+                    while (true) {
+                        out.write(queue.take() + "\n");
+                        out.flush();
+                    }
+                } catch (IOException | InterruptedException e) {
+                    close();
+                }
+            });
+            writer.start();
+            all.add(this);
+            log("Kết nối mới " + socket.getRemoteSocketAddress());
+            try {
+                socket.setSoTimeout(30000); // heartbeat: 30 giây im lặng là mất kết nối
+                Reader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+                String line;
+                while ((line = readLine(in)) != null) handle(line.split("\t", -1));
+            } catch (IOException e) {
+                log("Lỗi kết nối " + user + ": " + e.getMessage());
+            } finally {
+                leave();
+                all.remove(this);
+                log("Đã ngắt " + (user == null ? socket.getRemoteSocketAddress() : user));
+                if (user != null) online.remove(user, this);
+                close();
+                writer.interrupt();
+            }
+        }
+
+        void handle(String[] p) throws IOException {
+            String cmd = p[0];
+            String a = p.length > 1 ? p[1].trim() : "";
+            String b = p.length > 2 ? p[2] : "";
+            if (cmd.equals("PING")) { send("PONG"); return; }
+            if (user == null) {
+                if (cmd.equals("REGISTER") || cmd.equals("LOGIN")) login(cmd.equals("REGISTER"), a, b);
+                return;
+            }
+            switch (cmd) {
+                case "CREATE":
+                    if (!a.matches(NAME)) { send("ERR\tTên phòng không hợp lệ"); return; }
+                    synchronized (rooms) {
+                        if (rooms.containsKey(a)) { send("ERR\tPhòng đã tồn tại"); return; }
+                        String secret = b.isEmpty() ? "" : hash(b, newSalt());
+                        append(DATA.resolve("rooms.txt"), a + "\t" + secret);
+                        rooms.put(a, new Room(a, secret));
+                    }
+                    for (Session s : online.values()) s.send(roomList());
+                    break;
+                case "JOIN":
+                    Room next = rooms.get(a);
+                    if (next == null) { send("ERR\tKhông có phòng này"); return; }
+                    if (!next.secret.isEmpty() && !matches(b, next.secret)) { send("ERR\tSai mật khẩu phòng"); return; }
+                    leave();
+                    room = next;
+                    synchronized (next) { // lịch sử và tin mới không bị lẫn thứ tự
+                        next.members.add(this);
+                        send("JOINED\t" + a);
+                        send(next.page("new", Integer.MAX_VALUE));
+                        next.broadcast("INFO\t" + user + " đã vào phòng");
+                        next.updateMembers();
+                    }
+                    break;
+                case "LEAVE":
+                    leave();
+                    send("LEFT");
+                    break;
+                case "MSG":
+                    if (room != null && !a.isEmpty() && allowed()) room.post(user, clean(a));
+                    break;
+                case "PM":
+                    Session to = online.get(a);
+                    if (to == null) { send("ERR\tNgười nhận không trực tuyến"); return; }
+                    if (allowed()) {
+                        String pm = "INFO\t[Riêng] " + user + " → " + a + ": " + clean(b);
+                        to.send(pm);
+                        if (to != this) send(pm);
+                    }
+                    break;
+                case "OLDER":
+                    if (room != null && a.matches("\\d{1,9}")) send(room.page("old", Integer.parseInt(a)));
+                    break;
+                default:
+                    send("ERR\tLệnh không hợp lệ");
+            }
+        }
+
+        void login(boolean register, String name, String pass) throws IOException {
+            if (!name.matches(NAME) || pass.length() < 4) { send("ERR\tTên 1-20 ký tự, mật khẩu từ 4 ký tự"); return; }
+            if (register) {
+                String secret = hash(pass, newSalt());
+                if (users.putIfAbsent(name, secret) != null) { send("ERR\tTên đã được đăng ký"); return; }
+                append(DATA.resolve("users.txt"), name + "\t" + secret);
+            }
+            String stored = users.get(name);
+            if (stored == null || !matches(pass, stored)) { send("ERR\tSai tên hoặc mật khẩu"); return; }
+            if (online.putIfAbsent(name, this) != null) { send("ERR\tTài khoản đang đăng nhập"); return; }
+            user = name;
+            log(name + " đăng nhập");
+            send("OK\t" + name);
+            send(roomList());
+        }
+
+        boolean allowed() { // chống spam: tối đa 5 tin trong 3 giây
+            long now = System.currentTimeMillis();
+            if (now - windowStart > 3000) { windowStart = now; count = 0; }
+            if (++count <= 5) return true;
+            send("ERR\tBạn gửi quá nhanh");
+            return false;
+        }
+
+        void leave() {
+            if (room == null) return;
+            synchronized (room) {
+                room.members.remove(this);
+                room.broadcast("INFO\t" + user + " đã rời phòng");
+                room.updateMembers();
+            }
+            room = null;
+        }
+    }
+
+    static String readLine(Reader in) throws IOException {
+        StringBuilder b = new StringBuilder();
+        for (int c; (c = in.read()) != -1; ) {
+            if (c == '\n') return b.toString();
+            b.append((char) c);
+            if (b.length() > 4000) throw new IOException("Dòng quá dài");
+        }
+        return null;
+    }
+    static String clean(String s) { return s.replaceAll("\\p{Cntrl}", " "); }
+    static String roomList() {
+        StringBuilder b = new StringBuilder("ROOMS");
+        for (Room r : rooms.values()) b.append('\t').append(r.name).append(r.secret.isEmpty() ? "" : "*");
+        return b.toString();
+    }
+    static synchronized void append(Path file, String line) throws IOException {
+        Files.write(file, Collections.singletonList(line), StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+    }
+    static byte[] newSalt() {
+        byte[] salt = new byte[16];
+        new SecureRandom().nextBytes(salt);
+        return salt;
+    }
+    static String hash(String pass, byte[] salt) throws IOException {
+        try {
+            byte[] h = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                    .generateSecret(new PBEKeySpec(pass.toCharArray(), salt, 65536, 256)).getEncoded();
+            return Base64.getEncoder().encodeToString(salt) + ":" + Base64.getEncoder().encodeToString(h);
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IOException(e);
+        }
+    }
+    static boolean matches(String pass, String stored) throws IOException {
+        return hash(pass, Base64.getDecoder().decode(stored.split(":")[0])).equals(stored);
+    }
+
+    static synchronized void start() throws IOException {
+        Files.createDirectories(DATA);
+        users.clear(); rooms.clear(); online.clear();
+        Path u = DATA.resolve("users.txt"), r = DATA.resolve("rooms.txt");
+        if (Files.exists(u))
+            for (String l : Files.readAllLines(u, StandardCharsets.UTF_8)) {
+                String[] p = l.split("\t", -1);
+                users.put(p[0], p[1]);
+            }
+        if (!Files.exists(r)) append(r, "Sảnh chung\t");
+        for (String l : Files.readAllLines(r, StandardCharsets.UTF_8)) {
+            String[] p = l.split("\t", -1);
+            rooms.put(p[0], new Room(p[0], p[1]));
+        }
+        ServerSocket current = new ServerSocket(5008);
+        server = current;
+        log("Server đang chạy ở cổng 5008");
+        new Thread(() -> {
+            ExecutorService pool = Executors.newCachedThreadPool();
+            try {
+                while (true) pool.execute(new Session(current.accept()));
+            } catch (IOException e) {
+                log("Server đã dừng");
+            } finally {
+                pool.shutdown();
+            }
+        }).start();
+    }
+    static synchronized void stop() {
+        try { if (server != null) server.close(); } catch (IOException ignored) { }
+        for (Session x : all) x.close();
+    }
+
+    public static void main(String[] args) throws IOException {
+        start();
+    }
+}

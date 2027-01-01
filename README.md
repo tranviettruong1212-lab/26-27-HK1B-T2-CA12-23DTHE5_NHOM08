@@ -36,7 +36,7 @@ Bản hiện tại dùng Java (JDK 8 trở lên), Swing, TCP Socket và UTF-8. S
 | 2380601735 | Nguyễn Hoàng Phúc |  | Chưa xác minh |  |
 | 2380601717 | Trương Văn Đại Phú |  | Chưa xác minh |  |
 | 2380601813 | Phạm Bá Quang |  | Chưa xác minh |  |
-| 2380601924 | Trần Hoàng Tây Sơn | Cập nhật README và bảng đóng góp ([Issue #1](https://github.com/tranviettruong1212-lab/26-27-HK1B-T2-CA12-23DTHE5_NHOM08/issues/1)) | Đang thực hiện | |
+| 2380601924 | Trần Hoàng Tây Sơn | Cập nhật README và bảng đóng góp ([Issue #1](https://github.com/tranviettruong1212-lab/26-27-HK1B-T2-CA12-23DTHE5_NHOM08/issues/1)) | Chờ review | [#2](https://github.com/tranviettruong1212-lab/26-27-HK1B-T2-CA12-23DTHE5_NHOM08/pull/2) |
 | 2380602406 | Trần Việt Trường |  | Chưa xác minh |  |
 
 ## Chức năng hiện có

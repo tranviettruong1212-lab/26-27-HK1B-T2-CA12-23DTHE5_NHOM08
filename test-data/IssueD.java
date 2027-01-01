@@ -40,26 +40,55 @@ public class IssueD {
         return "ABC".substring((order - 1) % 3, (order - 1) % 3 + 1);
     }
 
-    public static void main(String[] args) throws IOException {
+    // Compile against both revisions without copying the password algorithm.
+    // Only a missing Passwords class selects the old Server API.
+    static Class<?> passwordApi() {
+        try {
+            return Class.forName("g08.Passwords");
+        } catch (ClassNotFoundException legacy) {
+            return Server.class;
+        }
+    }
+
+    static final Class<?> API = passwordApi();
+
+    static String hash(String password) throws ReflectiveOperationException {
+        if (API == Server.class) {
+            byte[] salt = (byte[]) API.getDeclaredMethod("newSalt").invoke(null);
+            return (String) API.getDeclaredMethod("hash", String.class, byte[].class)
+                .invoke(null, password, salt);
+        }
+        return (String) API.getMethod("hash", String.class).invoke(null, password);
+    }
+
+    static boolean matches(String password, String stored) throws ReflectiveOperationException {
+        return (boolean) API.getDeclaredMethod("matches", String.class, String.class)
+            .invoke(null, password, stored);
+    }
+
+    public static void main(String[] args) throws IOException, ReflectiveOperationException {
         // Fail closed: never append to an existing data directory.
         Files.createDirectory(Server.DATA);
+        System.out.println("Password API: " + API.getName());
+        String unicode = hash("Thử 🔑");
+        check(matches("Thử 🔑", unicode) && !matches("Thử 🔒", unicode), "Unicode password");
         Path users = Server.DATA.resolve("users.txt");
         Path rooms = Server.DATA.resolve("rooms.txt");
         for (String user : Arrays.asList("A", "B", "C"))
-            Server.append(users, user + "\t" + Server.hash("Demo08-" + user, Server.newSalt()));
+            Server.append(users, user + "\t" + hash("Demo08-" + user));
         Server.append(rooms, "A\t");
-        Server.append(rooms, "B\t" + Server.hash("Room08-B", Server.newSalt()));
+        Server.append(rooms, "B\t" + hash("Room08-B"));
         List<String> accounts = Files.readAllLines(users, UTF_8);
         check(accounts.size() == 3, "users");
         for (String row : accounts) {
             String[] f = row.split("\t", -1);
-            check(f.length == 2 && Server.matches("Demo08-" + f[0], f[1])
-                && !Server.matches("wrong", f[1]), "account");
+            check(f.length == 2 && matches("Demo08-" + f[0], f[1])
+                && !matches("wrong", f[1]), "account");
         }
         List<String> lines = Files.readAllLines(rooms, UTF_8);
         check(lines.size() == 2 && lines.get(0).equals("A\t") && lines.get(1).startsWith("B\t"), "rooms");
         String secret = lines.get(1).substring(2);
-        check(Server.matches("Room08-B", secret) && !Server.matches("wrong", secret), "private");
+        check(matches("Room08-B", secret) && !matches("wrong", secret), "private");
         Server.Room a = new Server.Room("A", "");
         Server.Room b = new Server.Room("B", secret);
         for (int order = 1; order <= 180; order++) {

@@ -21,6 +21,7 @@ public class ServerGUI extends JFrame {
         head.add(Theme.title("QUẢN TRỊ SERVER", 18, Color.WHITE));
         head.add(state); head.add(start); head.add(stop);
         head.add(Theme.button("Ngắt client đã chọn", Theme.BLUE, this::kick));
+        head.add(Theme.button("Giám sát tệp", Theme.GREEN, this::showTransfers));
         stop.setEnabled(false);
         clientTable.setRowHeight(24);
         JTable roomTable = new JTable(rooms);
@@ -70,6 +71,35 @@ public class ServerGUI extends JFrame {
         String address = (String) clients.getValueAt(row, 1);
         for (Server.Session s : Server.all)
             if (address.equals(String.valueOf(s.socket.getRemoteSocketAddress()))) s.close();
+    }
+    void showTransfers() {
+        DefaultTableModel data = model("Giờ", "Tài khoản", "Phòng", "Loại", "Tệp", "Byte", "Tiến trình", "Trạng thái");
+        JLabel summary = new JLabel();
+        Runnable update = () -> {
+            data.setRowCount(0);
+            int running = 0, ok = 0, failed = 0;
+            for (FileMonitor.Transfer t : FileMonitor.snapshot()) {
+                String status = t.status;
+                if (status.equals("Xong")) ok++;
+                else if (status.equals("Thất bại")) failed++;
+                else running++;
+                data.addRow(new Object[]{t.time, t.user, t.room, t.kind(), t.name, t.size, t.percent() + "%", status});
+            }
+            summary.setText("  Đang truyền: " + running + "   Xong: " + ok + "   Thất bại: " + failed);
+        };
+        update.run();
+        JDialog dialog = new JDialog(this, "Giám sát gửi và tải tệp");
+        dialog.add(new JScrollPane(new JTable(data)));
+        dialog.add(summary, BorderLayout.SOUTH);
+        dialog.setSize(820, 360);
+        dialog.setLocationRelativeTo(this);
+        javax.swing.Timer timer = new javax.swing.Timer(500, e -> update.run());
+        dialog.addWindowListener(new java.awt.event.WindowAdapter() {
+            @Override public void windowClosed(java.awt.event.WindowEvent e) { timer.stop(); }
+        });
+        dialog.setDefaultCloseOperation(DISPOSE_ON_CLOSE);
+        timer.start();
+        dialog.setVisible(true);
     }
     void refresh() {
         int row = clientTable.getSelectedRow();

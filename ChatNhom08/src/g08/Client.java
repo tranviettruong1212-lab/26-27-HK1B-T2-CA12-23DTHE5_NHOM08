@@ -23,6 +23,7 @@ public class Client extends JFrame {
     Socket socket;
     PrintWriter out;
     int oldest = 1;
+    final FileUi files = new FileUi(this);
 
     Client() {
         super("Chat Nhóm 08");
@@ -59,7 +60,11 @@ public class Client extends JFrame {
         head.add(Theme.button("Tin cũ hơn", Theme.DARK, () -> send("OLDER\t" + oldest)), BorderLayout.EAST);
         JPanel bottom = new JPanel(new BorderLayout(6, 0));
         bottom.add(input);
-        bottom.add(Theme.button("Gửi", Theme.BLUE, this::sendMessage), BorderLayout.EAST);
+        JPanel buttons = new JPanel(new GridLayout(1, 0, 4, 0));
+        buttons.add(Theme.button("Gửi", Theme.BLUE, this::sendMessage));
+        buttons.add(Theme.button("Gửi tệp", Theme.GREEN, files::chooseUpload));
+        buttons.add(Theme.button("Tải tệp", Theme.DARK, files::chooseDownload));
+        bottom.add(buttons, BorderLayout.EAST);
         input.addActionListener(e -> sendMessage());
         chat.setEditable(false);
         JPanel center = new JPanel(new BorderLayout(0, 6));
@@ -141,12 +146,12 @@ public class Client extends JFrame {
                 for (int i = 1; i < p.length; i++) rooms.addElement(p[i]);
                 break;
             case "JOINED":
-                lines.clear(); oldest = 1;
+                lines.clear(); oldest = 1; files.shared.clear();
                 header.setText("# " + p[1]);
                 status.setText("Đang ở phòng: " + p[1]);
                 break;
             case "LEFT":
-                lines.clear(); members.clear(); oldest = 1;
+                lines.clear(); members.clear(); oldest = 1; files.shared.clear();
                 status.setText("Đã rời phòng");
                 header.setText("Chọn một phòng để bắt đầu");
                 break;
@@ -160,6 +165,8 @@ public class Client extends JFrame {
                 members.clear();
                 for (int i = 1; i < p.length; i++) members.addElement(p[i]);
                 break;
+            case "FILE": files.announced(p); break;
+            case "FILETOKEN": files.token(p); break;
             default:
         }
         if (p[0].matches("OK|JOINED|LEFT|PAGE|MSG|INFO")) render();
@@ -202,7 +209,7 @@ public class Client extends JFrame {
         try { if (socket != null) socket.close(); } catch (IOException ignored) { }
         socket = null;
         out = null;
-        rooms.clear(); members.clear();
+        rooms.clear(); members.clear(); files.shared.clear();
         status.setText("Đã ngắt kết nối");
         cards.show(screens, "login");
     }

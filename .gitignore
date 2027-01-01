@@ -1,0 +1,32 @@
+# File build Java
+*.class
+*.jar
+*.war
+out/
+out-*/
+build/
+dist/
+
+# Dữ liệu chạy của server (tài khoản, phòng, lịch sử, tệp tải lên)
+ChatNhom08/data/
+*.part
+
+# Chứng chỉ, khóa và mật khẩu
+ChatNhom08/certs/
+*.p12
+*.jks
+.env
+
+# Cấu hình cá nhân của IDE
+**/nbproject/private/
+.idea/
+*.iml
+.vscode/
+
+# Log, gói nén, file rác hệ điều hành
+*.log
+*.zip
+hs_err_pid*
+Thumbs.db
+desktop.ini
+.DS_Store

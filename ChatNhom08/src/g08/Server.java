@@ -4,12 +4,9 @@ import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.security.SecureRandom;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.concurrent.*;
-import javax.crypto.SecretKeyFactory;
-import javax.crypto.spec.PBEKeySpec;
 
 /** Server chat đa luồng. Giao thức: mỗi dòng UTF-8 là LỆNH\ttham số... */
 public class Server {
@@ -126,7 +123,7 @@ public class Server {
                     if (!a.matches(NAME)) { send("ERR\tTên phòng không hợp lệ"); return; }
                     synchronized (rooms) {
                         if (rooms.containsKey(a)) { send("ERR\tPhòng đã tồn tại"); return; }
-                        String secret = b.isEmpty() ? "" : hash(b, newSalt());
+                        String secret = b.isEmpty() ? "" : Passwords.hash(b);
                         append(DATA.resolve("rooms.txt"), a + "\t" + secret);
                         rooms.put(a, new Room(a, secret));
                     }
@@ -135,7 +132,7 @@ public class Server {
                 case "JOIN":
                     Room next = rooms.get(a);
                     if (next == null) { send("ERR\tKhông có phòng này"); return; }
-                    if (!next.secret.isEmpty() && !matches(b, next.secret)) { send("ERR\tSai mật khẩu phòng"); return; }
+                    if (!next.secret.isEmpty() && !Passwords.matches(b, next.secret)) { send("ERR\tSai mật khẩu phòng"); return; }
                     leave();
                     room = next;
                     synchronized (next) { // lịch sử và tin mới không bị lẫn thứ tự
@@ -175,12 +172,12 @@ public class Server {
         void login(boolean register, String name, String pass) throws IOException {
             if (!name.matches(NAME) || pass.length() < 4) { send("ERR\tTên 1-20 ký tự, mật khẩu từ 4 ký tự"); return; }
             if (register) {
-                String secret = hash(pass, newSalt());
+                String secret = Passwords.hash(pass);
                 if (users.putIfAbsent(name, secret) != null) { send("ERR\tTên đã được đăng ký"); return; }
                 append(DATA.resolve("users.txt"), name + "\t" + secret);
             }
             String stored = users.get(name);
-            if (stored == null || !matches(pass, stored)) { send("ERR\tSai tên hoặc mật khẩu"); return; }
+            if (stored == null || !Passwords.matches(pass, stored)) { send("ERR\tSai tên hoặc mật khẩu"); return; }
             if (online.putIfAbsent(name, this) != null) { send("ERR\tTài khoản đang đăng nhập"); return; }
             user = name;
             log(name + " đăng nhập");
@@ -231,23 +228,6 @@ public class Server {
     static synchronized void append(Path file, String line) throws IOException {
         Files.write(file, Collections.singletonList(line), StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-    }
-    static byte[] newSalt() {
-        byte[] salt = new byte[16];
-        new SecureRandom().nextBytes(salt);
-        return salt;
-    }
-    static String hash(String pass, byte[] salt) throws IOException {
-        try {
-            byte[] h = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-                    .generateSecret(new PBEKeySpec(pass.toCharArray(), salt, 65536, 256)).getEncoded();
-            return Base64.getEncoder().encodeToString(salt) + ":" + Base64.getEncoder().encodeToString(h);
-        } catch (java.security.GeneralSecurityException e) {
-            throw new IOException(e);
-        }
-    }
-    static boolean matches(String pass, String stored) throws IOException {
-        return hash(pass, Base64.getDecoder().decode(stored.split(":")[0])).equals(stored);
     }
 
     static synchronized void start() throws IOException {

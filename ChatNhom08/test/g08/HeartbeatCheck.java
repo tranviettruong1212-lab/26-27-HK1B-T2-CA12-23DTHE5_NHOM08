@@ -72,6 +72,28 @@ public final class HeartbeatCheck {
         }
     }
 
+    private static void silentMember() throws Exception {
+        Server.Room room = new Server.Room("Timeout","");
+        Server.rooms.put(room.name,room);
+        Server.users.put("Silent",Passwords.hash("Demo37"));
+        try (PrivateMessageCheck.Peer peer = new PrivateMessageCheck.Peer()) {
+            peer.login("Silent");
+            peer.join(room.name);
+            long start = System.nanoTime(); // join() ends with a PING/PONG fence
+            peer.client.setSoTimeout(40000);
+            check(peer.in.readLine() == null,"silent member EOF");
+            long eof = System.nanoTime();
+            peer.thread.join(3000);
+            double elapsed = (System.nanoTime()-start)/1e9;
+            check(!peer.thread.isAlive() && peer.session.socket.isClosed()
+                    && !Server.all.contains(peer.session) && !Server.online.containsKey("Silent")
+                    && !room.members.contains(peer.session) && Server.sessionSnapshot().stream()
+                    .noneMatch(row -> row.username.equals("Silent")), "silent member leak");
+            check(elapsed >= 29 && elapsed < 39,"silent member timeout");
+            System.out.printf("member EOF=%.3fs cleanup=%.3fs%n",(eof-start)/1e9,elapsed);
+        }
+    }
+
     private static void silentServer() throws Exception {
         CountDownLatch ended = new CountDownLatch(1);
         try (ServerSocket listener = new ServerSocket(0,1,HOST);
@@ -98,11 +120,13 @@ public final class HeartbeatCheck {
     public static void main(String[] args) throws Exception {
         Files.createDirectory(Server.DATA);
         Server.sink = s -> {};
-        ExecutorService pool = Executors.newFixedThreadPool(3);
+        ExecutorService pool = Executors.newFixedThreadPool(4);
         try {
             Future<Void> idle = pool.submit(() -> { idle(); return null; });
             Future<Void> client = pool.submit(() -> { silentClient(); return null; });
             Future<Void> server = pool.submit(() -> { silentServer(); return null; });
+            Future<Void> member = pool.submit(() -> { silentMember(); return null; });
+            member.get();
             client.get();
             server.get();
             idle.get();

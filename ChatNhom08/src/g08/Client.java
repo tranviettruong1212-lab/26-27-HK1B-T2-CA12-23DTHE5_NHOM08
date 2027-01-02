@@ -4,7 +4,6 @@ import java.awt.*;
 import java.awt.event.*;
 import java.io.*;
 import java.net.*;
-import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.regex.*;
@@ -53,7 +52,7 @@ public class Client extends JFrame {
     final Deque<String[]> pending = new ArrayDeque<>(); // tin chờ xác nhận: {khóa bản nháp, nội dung}
     Socket socket;
     String server; // địa chỉ của kết nối đang mở
-    PrintWriter out;
+    private volatile ClientLink link;
 
     Client() {
         super("Chat Nhóm 08");
@@ -70,7 +69,10 @@ public class Client extends JFrame {
         setDefaultCloseOperation(EXIT_ON_CLOSE);
         noticeTimer.setRepeats(false);
         update();
-        new javax.swing.Timer(10000, e -> send("PING")).start(); // heartbeat
+        addWindowListener(new WindowAdapter() {
+            @Override public void windowClosing(WindowEvent e) { closeSocket(); }
+            @Override public void windowClosed(WindowEvent e) { closeSocket(); }
+        });
     }
 
     // ---------- Dựng giao diện ----------
@@ -334,14 +336,18 @@ public class Client extends JFrame {
             Socket s = new Socket();
             try {
                 s.connect(new InetSocketAddress(address, 5008), 3000);
-                s.setSoTimeout(30000);
-                PrintWriter w = new PrintWriter(new OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8), true);
+                ClientLink next = new ClientLink(s, frame -> SwingUtilities.invokeLater(() -> {
+                    if (s == socket) receive(frame.split("\t", -1));
+                }), () -> SwingUtilities.invokeLater(() -> {
+                    if (s == socket) disconnect("Mất kết nối với server", true);
+                }));
                 SwingUtilities.invokeLater(() -> {
                     connecting = false;
+                    if (!isDisplayable()) { next.close(); return; }
                     socket = s;
                     server = address;
-                    out = w;
-                    new Thread(() -> listen(s)).start();
+                    link = next;
+                    next.start();
                     send(line);
                     update();
                 });
@@ -356,22 +362,12 @@ public class Client extends JFrame {
         }).start();
     }
 
-    void listen(Socket s) {
-        try (BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = in.readLine()) != null) {
-                String[] p = line.split("\t", -1);
-                SwingUtilities.invokeLater(() -> { if (s == socket) receive(p); });
-            }
-        } catch (IOException ignored) {
-        }
-        SwingUtilities.invokeLater(() -> { if (s == socket) disconnect("Mất kết nối với server", true); });
-    }
-
     void closeSocket() {
-        try { if (socket != null) socket.close(); } catch (IOException ignored) { }
+        noticeTimer.stop();
+        ClientLink previous = link;
+        link = null;
         socket = null;
-        out = null;
+        if (previous != null) previous.close();
     }
 
 void disconnect(String reason, boolean error) {
@@ -518,6 +514,8 @@ void disconnect(String reason, boolean error) {
     static String clean(String s) { return s.replaceAll("\\p{Cntrl}", " ").trim(); }
     static String plain(String roomName) { return roomName.endsWith("*") ? roomName.substring(0, roomName.length() - 1) : roomName; }
     void send(String line) {
+        ClientLink current = link;
+        if (current != null) current.send(line);
         PrintWriter writer = out;
         if (writer != null) writeFrame(writer, line);
     }
@@ -547,7 +545,7 @@ void disconnect(String reason, boolean error) {
 
     void sendMessage() {
         String text = clean(input.getText());
-        if (text.isEmpty() || out == null || room == null || busy) return;
+        if (text.isEmpty() || link == null || room == null || busy) return;
         if (text.length() > Server.MAX_TEXT) { // giữ nguyên nội dung để người dùng rút gọn
             note("Tin nhắn tối đa " + Server.MAX_TEXT + " ký tự", true);
             return;

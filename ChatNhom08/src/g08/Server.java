@@ -64,6 +64,8 @@ public class Server {
     static class Session implements Runnable {
         final Socket socket;
         final BlockingQueue<String> queue = new LinkedBlockingQueue<>(500);
+        private boolean closed;
+        private Thread writer;
         volatile String user;
         volatile Room room;
         long windowStart;
@@ -71,15 +73,19 @@ public class Server {
         Session(Socket socket) { this.socket = socket; }
 
         /** Không chặn: client quá chậm thì bị ngắt, không làm nghẽn cả phòng. */
-        void send(String line) {
-            if (!queue.offer(line)) close();
+        synchronized void send(String line) {
+            if (!closed && !queue.offer(line)) close();
         }
-        void close() {
+        synchronized void close() {
+            if (closed) return;
+            closed = true;
+            queue.clear();
+            if (writer != null) writer.interrupt();
             try { socket.close(); } catch (IOException ignored) { }
         }
 
         public void run() {
-            Thread writer = new Thread(() -> {
+            Thread output = new Thread(() -> {
                 try (Writer out = new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8)) {
                     while (true) {
                         out.write(queue.take() + "\n");
@@ -88,24 +94,33 @@ public class Server {
                 } catch (IOException | InterruptedException e) {
                     close();
                 }
-            });
-            writer.start();
-            all.add(this);
+            }, "chat-server-writer");
+            synchronized (this) {
+                if (closed) { all.remove(this); return; }
+                writer = output;
+                all.add(this);
+                writer.start();
+            }
             log("Kết nối mới " + socket.getRemoteSocketAddress());
             try {
                 socket.setSoTimeout(30000); // heartbeat: 30 giây im lặng là mất kết nối
                 Reader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
                 String line;
-                while ((line = readLine(in)) != null) handle(line.split("\t", -1));
+                while (!socket.isClosed() && (line = readLine(in)) != null) {
+                    if ("LOGOUT".equals(line)) break;
+                    handle(line.split("\t", -1));
+                }
             } catch (IOException e) {
                 log("Lỗi kết nối " + user + ": " + e.getMessage());
             } finally {
-                leave();
-                all.remove(this);
-                log("Đã ngắt " + (user == null ? socket.getRemoteSocketAddress() : user));
-                if (user != null) online.remove(user, this);
                 close();
-                writer.interrupt();
+                try {
+                    leave();
+                } finally {
+                    if (user != null) online.remove(user, this);
+                    all.remove(this);
+                }
+                log("Đã ngắt " + (user == null ? socket.getRemoteSocketAddress() : user));
             }
         }
 
@@ -178,7 +193,12 @@ public class Server {
             }
             String stored = users.get(name);
             if (stored == null || !Passwords.matches(pass, stored)) { send("ERR\tSai tên hoặc mật khẩu"); return; }
-            if (online.putIfAbsent(name, this) != null) { send("ERR\tTài khoản đang đăng nhập"); return; }
+            // A closing session may still be removing its old room membership.
+            if (online.compute(name, (key, old) ->
+                    old == null || old.socket.isClosed() ? this : old) != this) {
+                send("ERR\tTài khoản đang đăng nhập");
+                return;
+            }
             user = name;
             log(name + " đăng nhập");
             send("OK\t" + name);
@@ -301,7 +321,17 @@ public class Server {
         new Thread(() -> {
             ExecutorService pool = Executors.newCachedThreadPool();
             try {
-                while (true) pool.execute(new Session(current.accept()));
+                while (true) {
+                    Session accepted = new Session(current.accept());
+                    synchronized (Server.class) {
+                        if (current.isClosed() || server != current) {
+                            accepted.close();
+                            break;
+                        }
+                        all.add(accepted); // stop() must see sessions not yet scheduled
+                        pool.execute(accepted);
+                    }
+                }
             } catch (IOException e) {
                 log("Server đã dừng");
             } finally {

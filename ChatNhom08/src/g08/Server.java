@@ -161,6 +161,10 @@ public class Server {
                 case "OLDER":
                     if (room != null && a.matches("\\d{1,9}")) send(room.page("old", Integer.parseInt(a)));
                     break;
+                case "FILEUP":
+                case "FILEGET":
+                    FileService.command(this, p);
+                    break;
                 default:
                     send("ERR\tLệnh không hợp lệ");
             }
@@ -237,6 +241,7 @@ public class Server {
         }
         ServerSocket current = new ServerSocket(5008);
         server = current;
+        FileService.start();
         log("Server đang chạy ở cổng 5008");
         new Thread(() -> {
             ExecutorService pool = Executors.newCachedThreadPool();
@@ -251,6 +256,7 @@ public class Server {
     }
     static synchronized void stop() {
         try { if (server != null) server.close(); } catch (IOException ignored) { }
+        FileService.stop();
         for (Session x : all) x.close();
     }
 

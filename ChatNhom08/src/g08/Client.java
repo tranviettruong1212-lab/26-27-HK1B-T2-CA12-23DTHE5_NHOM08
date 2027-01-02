@@ -28,7 +28,7 @@ public class Client extends JFrame {
     final JPanel screens = new JPanel(cards), center = new JPanel(centerCards);
     final JLabel status = notice;
     final FileUi files = new FileUi(this);
-    final JPanel fileBar = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+    final JPanel fileBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
     final DefaultListModel<String> rooms = new DefaultListModel<>(), members = new DefaultListModel<>();
     final JList<String> roomList = new JList<>(rooms), memberList = new JList<>(members);
 
@@ -36,6 +36,8 @@ public class Client extends JFrame {
     final JButton registerButton = Ui.button("Tạo tài khoản mới", Ui.LINE, Ui.INK, () -> connect("REGISTER"));
     final JButton olderButton = Ui.button("Tải tin cũ hơn", Ui.LINE, Ui.INK, this::older);
     final JButton newButton = Ui.button("↓ Có tin nhắn mới", Ui.BLUE, Color.WHITE, this::toBottom);
+    final JButton uploadButton = Ui.button("Gửi tệp", Ui.LINE, Ui.INK, files::chooseUpload);
+    final JButton downloadButton = Ui.button("Tải tệp", Ui.LINE, Ui.INK, files::chooseDownload);
     final JButton leaveButton = Ui.button("Rời phòng", Ui.LINE, Ui.INK, this::leave);
     final JButton sendButton = Ui.button("Gửi", Ui.BLUE, Color.WHITE, this::sendMessage);
     final MessageView view = new MessageView(olderButton);
@@ -59,10 +61,6 @@ public class Client extends JFrame {
         screens.add(loginScreen(), "login");
         screens.add(chatScreen(), "chat");
         add(screens);
-        fileBar.add(Ui.button("G\u1eedi t\u1ec7p", Ui.BLUE, Color.WHITE, files::chooseUpload));
-        fileBar.add(Ui.button("T\u1ea3i t\u1ec7p", Ui.LINE, Ui.INK, files::chooseDownload));
-        fileBar.setVisible(false);
-        add(fileBar, BorderLayout.SOUTH);
         setMinimumSize(new Dimension(820, 520));
         setSize(1040, 680);
         setLocationByPlatform(true);
@@ -160,7 +158,15 @@ public class Client extends JFrame {
         titles.add(header);
         titles.add(sub);
         head.add(titles);
-        head.add(leaveButton, BorderLayout.EAST);
+        fileBar.setOpaque(false);
+        fileBar.add(uploadButton);
+        fileBar.add(downloadButton);
+        fileBar.setVisible(false);
+        JPanel headRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        headRight.setOpaque(false);
+        headRight.add(fileBar);
+        headRight.add(leaveButton);
+        head.add(headRight, BorderLayout.EAST);
 
         targetBar.setBorder(BorderFactory.createEmptyBorder(5, 12, 5, 5));
         targetBar.add(target);
@@ -269,6 +275,8 @@ public class Client extends JFrame {
         input.setEnabled(ready);
         sendButton.setEnabled(ready);
         leaveButton.setEnabled(ready);
+        uploadButton.setEnabled(ready);
+        downloadButton.setEnabled(ready);
         sendButton.setBackground(to == null ? Ui.BLUE : Ui.PURPLE);
         input.setHint(to == null ? "Nhắn cho cả phòng" : "Nhắn riêng cho " + to);
         targetBar.setVisible(to != null);

@@ -10,6 +10,12 @@ import java.util.concurrent.*;
 
 /** Server chat đa luồng. Giao thức: mỗi dòng UTF-8 là LỆNH\ttham số... */
 public class Server {
+    private static final ScheduledExecutorService typingTimer =
+            Executors.newSingleThreadScheduledExecutor(task -> {
+                Thread thread = new Thread(task, "typing-expiry");
+                thread.setDaemon(true);
+                return thread;
+            });
     static final Path DATA = Paths.get("data");
     static final String NAME = "[\\p{L}\\p{M}\\p{N}_ -]{1,20}";
     static final int MAX_TEXT = 2000; // số ký tự tối đa của một tin nhắn
@@ -71,6 +77,8 @@ public class Server {
         private Thread writer;
         volatile String user;
         volatile Room room;
+        private ScheduledFuture<?> typingExpiry;
+        private long lastTyping;
         long windowStart;
         int count;
         Session(Socket socket) { this.socket = socket; }
@@ -152,6 +160,7 @@ public class Server {
             String b = p.length > 2 ? p[2] : "";
             if (cmd.equals("PING")) { send("PONG"); return; }
             if (user == null) {
+                if (cmd.equals("TYPING")) send("ERR\tTYPING: Bạn chưa đăng nhập");
                 if (cmd.equals("PM")) send("ERR\tPM: Bạn chưa đăng nhập");
                 if (cmd.equals("REGISTER") || cmd.equals("LOGIN")) login(cmd.equals("REGISTER"), a, b);
                 return;
@@ -185,9 +194,17 @@ public class Server {
                     leave();
                     send("LEFT");
                     break;
+                case "TYPING":
+                    typing(p);
+                    break;
                 case "MSG":
                     if (tooLong(a)) return;
-                    if (room != null && !a.isEmpty() && allowed()) room.post(user, clean(a));
+                    if (room != null && !a.isEmpty() && allowed()) {
+                        synchronized (room) {
+                            stopTyping(room);
+                            room.post(user, clean(a));
+                        }
+                    }
                     break;
                 case "PM":
                     if (p.length != 3 || a.isEmpty() || b.trim().isEmpty())
@@ -282,9 +299,48 @@ public class Server {
             return false;
         }
 
+        // Client: TYPING <room>. Server: TYPING <room> <session user> <1|0> (tabs).
+        private void typing(String[] p) {
+            Room current = room;
+            if (current == null || p.length != 2 || !current.name.equals(p[1])) {
+                send("ERR\tTYPING: Phòng không hợp lệ");
+                return;
+            }
+            synchronized (current) {
+                if (!live() || !current.members.contains(this)) {
+                    send("ERR\tTYPING: Không thuộc phòng");
+                    return;
+                }
+                long now = System.nanoTime();
+                if (lastTyping != 0 && now - lastTyping < TimeUnit.MILLISECONDS.toNanos(500)) return;
+                if (typingExpiry == null) notifyTyping(current, "1");
+                else typingExpiry.cancel(false);
+                lastTyping = now;
+                typingExpiry = typingTimer.schedule(() -> {
+                    synchronized (current) {
+                        if (room == current && lastTyping == now) stopTyping(current);
+                    }
+                }, 3, TimeUnit.SECONDS);
+            }
+        }
+
+        // Caller holds the room lock, including during leave and expiry.
+        private void stopTyping(Room current) {
+            if (typingExpiry == null) return;
+            typingExpiry.cancel(false);
+            typingExpiry = null;
+            notifyTyping(current, "0");
+        }
+
+        private void notifyTyping(Room current, String state) {
+            String frame = "TYPING\t" + current.name + "\t" + user + "\t" + state;
+            for (Session peer : current.members) if (peer != this) peer.send(frame);
+        }
+
         void leave() {
             if (room == null) return;
             synchronized (room) {
+                stopTyping(room);
                 room.members.remove(this);
                 room.broadcast("INFO\t" + user + " đã rời phòng");
                 room.updateMembers();

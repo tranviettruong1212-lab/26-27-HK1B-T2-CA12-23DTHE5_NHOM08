@@ -193,7 +193,15 @@ public class Server {
             if (user == null) {
                 if (cmd.equals("TYPING")) send("ERR\tTYPING: Bạn chưa đăng nhập");
                 if (cmd.equals("PM")) send("ERR\tPM: Bạn chưa đăng nhập");
-                if (cmd.equals("REGISTER") || cmd.equals("LOGIN")) login(cmd.equals("REGISTER"), a, b);
+                if (cmd.equals("LOGIN")) login(false, a, b, null);
+                if (cmd.equals("REGISTER")) {
+                    // REGISTER tên mật_khẩu [họ_tên email điện_thoại ngày_sinh]; dạng ngắn dành cho client cũ
+                    if (p.length != 3 && p.length != 7) { send("ERR\tThông tin đăng ký không đầy đủ"); return; }
+                    Profile profile = p.length == 7 ? new Profile(p[3], p[4], p[5], p[6]) : null;
+                    String problem = profile == null ? null : profile.error();
+                    if (problem != null) { send("ERR\t" + problem); return; }
+                    login(true, a, b, profile);
+                }
                 return;
             }
             switch (cmd) {
@@ -254,11 +262,12 @@ public class Server {
             }
         }
 
-        void login(boolean register, String name, String pass) throws IOException {
+        void login(boolean register, String name, String pass, Profile profile) throws IOException {
             if (!name.matches(NAME) || pass.length() < 4) { send("ERR\tTên 1-20 ký tự, mật khẩu từ 4 ký tự"); return; }
             if (register) {
                 String secret = Passwords.hash(pass);
                 if (users.putIfAbsent(name, secret) != null) { send("ERR\tTên đã được đăng ký"); return; }
+                if (profile != null) append(DATA.resolve("profiles.txt"), name + "\t" + profile.fields());
                 append(DATA.resolve("users.txt"), name + "\t" + secret);
             }
             String stored = users.get(name);

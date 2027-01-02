@@ -20,6 +20,12 @@ public class Client extends JFrame {
     final JTextField host = new JTextField("127.0.0.1"), name = new JTextField();
     final JPasswordField pass = new JPasswordField();
     final Ui.HintField input = new Ui.HintField();
+    // Màn hình đăng ký
+    final JTextField newName = new JTextField(), fullName = new JTextField(), email = new JTextField();
+    final Ui.HintField phone = new Ui.HintField(), birthday = new Ui.HintField();
+    final JPasswordField newPass = new JPasswordField(), newPass2 = new JPasswordField();
+    final JLabel registerNote = Ui.label(" ", Font.PLAIN, 12, Ui.RED);
+    boolean registering; // đang ở màn hình đăng ký
     final JLabel loginNote = Ui.label(" ", Font.PLAIN, 12, Ui.RED), notice = Ui.label(" ", Font.PLAIN, 12, Ui.MUTED);
     final JLabel header = Ui.label("", Font.BOLD, 17, Ui.INK), sub = Ui.label("", Font.PLAIN, 12, Ui.MUTED);
     final JLabel profile = Ui.label("", Font.BOLD, 14, Color.WHITE), memberTitle = Ui.label("THÀNH VIÊN", Font.BOLD, 11, Ui.MUTED);
@@ -32,8 +38,10 @@ public class Client extends JFrame {
     final DefaultListModel<String> rooms = new DefaultListModel<>(), members = new DefaultListModel<>();
     final JList<String> roomList = new JList<>(rooms), memberList = new JList<>(members);
 
-    final JButton loginButton = Ui.button("Đăng nhập", Ui.BLUE, Color.WHITE, () -> connect("LOGIN"));
-    final JButton registerButton = Ui.button("Tạo tài khoản mới", Ui.LINE, Ui.INK, () -> connect("REGISTER"));
+    final JButton loginButton = Ui.button("Đăng nhập", Ui.BLUE, Color.WHITE, this::login);
+    final JButton registerButton = Ui.button("Tạo tài khoản", Ui.BLUE, Color.WHITE, this::register);
+    final JButton toRegister = Ui.button("Chưa có tài khoản? Đăng ký", Ui.LINE, Ui.INK, () -> showRegister(true));
+    final JButton toLogin = Ui.button("Quay lại đăng nhập", Ui.LINE, Ui.INK, () -> showRegister(false));
     final JButton olderButton = Ui.button("Tải tin cũ hơn", Ui.LINE, Ui.INK, this::older);
     final JButton newButton = Ui.button("↓ Có tin nhắn mới", Ui.BLUE, Color.WHITE, this::toBottom);
     final JButton leaveButton = Ui.button("Rời phòng", Ui.LINE, Ui.INK, this::leave);
@@ -57,6 +65,7 @@ public class Client extends JFrame {
     Client() {
         super("Chat Nhóm 08");
         screens.add(loginScreen(), "login");
+        screens.add(registerScreen(), "register");
         screens.add(chatScreen(), "chat");
         add(screens);
         fileBar.add(Ui.button("G\u1eedi t\u1ec7p", Ui.BLUE, Color.WHITE, files::chooseUpload));
@@ -91,15 +100,65 @@ public class Client extends JFrame {
         addField(form, c, "Mật khẩu", pass);
         add(form, c, loginNote, 10);
         add(form, c, loginButton, 8);
-        add(form, c, registerButton, 8);
+        add(form, c, toRegister, 8);
         name.addActionListener(e -> pass.requestFocusInWindow());
-        pass.addActionListener(e -> connect("LOGIN"));
+        pass.addActionListener(e -> login());
         form.setPreferredSize(new Dimension(390, form.getPreferredSize().height));
         JPanel page = new JPanel(new GridBagLayout());
         page.setBackground(Theme.LIGHT);
         page.add(form);
         return page;
     }
+
+    private JPanel registerScreen() {
+        JPanel form = new Ui.Round(new GridBagLayout(), Color.WHITE, Ui.LINE, 20);
+        form.setBorder(BorderFactory.createEmptyBorder(22, 36, 22, 36));
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridx = 0;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.weightx = 1;
+        add(form, c, Ui.label("Tạo tài khoản", Font.BOLD, 26, Ui.INK), 0);
+        add(form, c, Ui.label("Các ô có dấu * là bắt buộc", Font.PLAIN, 14, Ui.MUTED), 2);
+        phone.setHint("0901234567");
+        birthday.setHint("ngày/tháng/năm");
+        JPanel grid = new JPanel(new GridLayout(0, 2, 16, 10));
+        grid.setOpaque(false);
+        JTextField sameHost = new JTextField(host.getDocument(), null, 0); // dùng chung nội dung với màn hình đăng nhập
+        String[] names = {"Họ và tên *", "Email *", "Số điện thoại", "Ngày sinh",
+                "Tên tài khoản *", "Địa chỉ server *", "Mật khẩu *", "Nhập lại mật khẩu *"};
+        JTextField[] fields = {fullName, email, phone, birthday, newName, sameHost, newPass, newPass2};
+        for (int i = 0; i < fields.length; i++) {
+            JPanel cell = new JPanel(new BorderLayout(0, 4));
+            cell.setOpaque(false);
+            JLabel l = Ui.label(names[i], Font.BOLD, 12, Ui.INK);
+            l.setLabelFor(fields[i]);
+            cell.add(l, BorderLayout.NORTH);
+            cell.add(Ui.field(fields[i]));
+            grid.add(cell);
+            if (i < fields.length - 1) fields[i].addActionListener(e -> ((Component) e.getSource()).transferFocus());
+            else fields[i].addActionListener(e -> register());
+        }
+        add(form, c, grid, 12);
+        add(form, c, registerNote, 8);
+        add(form, c, registerButton, 6);
+        add(form, c, toLogin, 8);
+        form.setPreferredSize(new Dimension(620, form.getPreferredSize().height));
+        JPanel page = new JPanel(new GridBagLayout());
+        page.setBackground(Theme.LIGHT);
+        page.add(form);
+        return page;
+    }
+    void showRegister(boolean on) {
+        if (connecting) return;
+        registering = on;
+        loginNote.setText(" ");
+        registerNote.setText(" ");
+        newPass.setText("");
+        newPass2.setText("");
+        cards.show(screens, on ? "register" : "login");
+        (on ? fullName : name).requestFocusInWindow();
+    }
+
     private static void add(JPanel form, GridBagConstraints c, JComponent x, int gap) {
         c.insets = new Insets(gap, 0, 0, 0);
         form.add(x, c);
@@ -290,11 +349,13 @@ public class Client extends JFrame {
         olderButton.setVisible(oldest > 1);
         loginButton.setEnabled(!connecting);
         registerButton.setEnabled(!connecting);
+        toRegister.setEnabled(!connecting);
+        toLogin.setEnabled(!connecting);
         roomList.repaint();
         memberList.repaint();
     }
     void note(String text, boolean error) {
-        JLabel l = me.isEmpty() ? loginNote : notice;
+        JLabel l = !me.isEmpty() ? notice : registering ? registerNote : loginNote;
         l.setForeground(error ? Ui.RED : Ui.MUTED);
         l.setText(text.isEmpty() ? " " : text);
         noticeTimer.restart();
@@ -334,13 +395,23 @@ public class Client extends JFrame {
 
     // ---------- Kết nối ----------
 
-    void connect(String cmd) {
+    void login() { connect("LOGIN", name, pass, ""); }
+
+    void register() {
+        Profile profile = new Profile(fullName.getText(), email.getText(), phone.getText(), birthday.getText());
+        String problem = profile.error();
+        if (problem != null) { note(problem, true); return; }
+        if (!Arrays.equals(newPass.getPassword(), newPass2.getPassword())) { note("Hai mật khẩu không giống nhau", true); return; }
+        connect("REGISTER", newName, newPass, "\t" + profile.fields());
+    }
+
+    private void connect(String cmd, JTextField userField, JPasswordField passField, String extra) {
         if (connecting) return;
-        String address = host.getText().trim(), user = clean(name.getText()), secret = passwordField(new String(pass.getPassword()));
+        String address = host.getText().trim(), user = clean(userField.getText()), secret = passwordField(new String(passField.getPassword()));
         if (address.isEmpty()) { note("Hãy nhập địa chỉ server", true); return; }
-        if (!user.matches(Server.NAME)) { note("Tên gồm 1-20 chữ, số, dấu cách, _ hoặc -", true); return; }
+        if (!user.matches(Server.NAME)) { note("Tên tài khoản gồm 1-20 chữ, số, dấu cách, _ hoặc -", true); return; }
         if (secret.length() < 4) { note("Mật khẩu cần ít nhất 4 ký tự", true); return; }
-        String line = cmd + "\t" + user + "\t" + secret;
+        String line = cmd + "\t" + user + "\t" + secret + extra;
         if (socket != null && !socket.isClosed() && address.equals(server)) { send(line); return; }
         closeSocket();
         connecting = true;
@@ -403,7 +474,7 @@ void disconnect(String reason, boolean error) {
     members.clear();
     view.clear();
     me = "";
-    cards.show(screens, "login");
+    cards.show(screens, registering ? "register" : "login"); // mất mạng khi đang đăng ký thì giữ nguyên biểu mẫu
     note(unsure ? reason + ". Có tin chưa rõ đã gửi hay chưa." : reason, error);
     update();
 }
@@ -416,6 +487,12 @@ void disconnect(String reason, boolean error) {
                 if (!p[1].equals(profile.getText())) drafts.clear(); // bản nháp của tài khoản khác
                 me = p[1];
                 pass.setText("");
+                if (registering) {
+                    registering = false;
+                    name.setText(me);
+                    for (JTextField f : new JTextField[]{fullName, email, phone, birthday, newName, newPass, newPass2}) f.setText("");
+                    registerNote.setText(" ");
+                }
                 loginNote.setText(" ");
                 notice.setText(" ");
                 profile.setText(me);

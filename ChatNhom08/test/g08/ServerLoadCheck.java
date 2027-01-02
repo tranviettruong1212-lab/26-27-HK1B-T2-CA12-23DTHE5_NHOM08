@@ -73,11 +73,14 @@ public final class ServerLoadCheck {
     }
 
     private static void stop() throws Exception {
+        long begin = System.nanoTime();
         Server.stop();
         await(() -> threads() == 0);
         check(Server.all.isEmpty() && Server.online.isEmpty(),"session leak");
         for (Server.Room room : Server.rooms.values()) check(room.members.isEmpty(),"member leak");
-        System.out.println("stopped: sessions=0 members=0 pool/writer threads=0");
+        check(Server.sessionSnapshot().isEmpty(),"snapshot leak");
+        System.out.printf(Locale.ROOT,"stopped: sessions=0 members=0 pool/writer threads=0 cleanupMs=%.3f%n",
+                (System.nanoTime()-begin)/1e6);
     }
 
     private static long chat(Peer p, int id, int n, CyclicBarrier go) throws Exception {
@@ -102,6 +105,33 @@ public final class ServerLoadCheck {
         p.send("PING");
         for (String row = p.read(); !row.equals("PONG"); row = p.read())
             check(!row.startsWith("MSG"),"extra message");
+        go.await(40,TimeUnit.SECONDS);
+        int previous = (id+n-1)%n;
+        Set<String> pm = new HashSet<>(Arrays.asList(
+                "INFO\t[Riêng] u"+id+" → u"+((id+1)%n)+": private-"+id,
+                "INFO\t[Riêng] u"+previous+" → u"+id+": private-"+previous));
+        p.send("PM\tu"+((id+1)%n)+"\tprivate-"+id);
+        // First fence confirms each sender was processed; second drains all recipients.
+        for (int round=0;round<2;round++) {
+            p.send("PING");
+            for (String row=p.read(); !row.equals("PONG"); row=p.read())
+                check(pm.remove(row),"unexpected or duplicate PM");
+            go.await(40,TimeUnit.SECONDS);
+        }
+        check(pm.isEmpty(),"missing PM");
+        p.send("LEAVE");
+        p.expect("LEFT");
+        go.await(40,TimeUnit.SECONDS);
+        p.send("JOIN\tr"+n+"\t");
+        p.expect("JOINED\t");
+        String[] page = p.expect("PAGE\tnew").split("\t",-1);
+        check(page.length == n+2,"history count");
+        for (int j=0;j<n;j++) {
+            String[] row = page[j+2].split("\u001f",-1);
+            check(Integer.parseInt(row[0]) == j+1 && row[3].equals("test-"+row[2].substring(1))
+                    && expected.add(row[2]),"history order, duplicate or PM");
+        }
+        p.expect("MEMBERS");
         return elapsed;
     }
 
@@ -131,8 +161,8 @@ public final class ServerLoadCheck {
             }
             Runtime rt = Runtime.getRuntime();
             System.out.printf(Locale.ROOT,
-                    "clients=%d delivered=%d threads=%d heapMiB=%.2f median=%.3fms p95=%.3fms%n",
-                    n,n*n,threads(),(rt.totalMemory()-rt.freeMemory())/1048576.0,
+                    "clients=%d sent=%d delivered=%d threads=%d heapMiB=%.2f median=%.3fms p95=%.3fms%n",
+                    n,2*n,n*n+2*n,threads(),(rt.totalMemory()-rt.freeMemory())/1048576.0,
                     (times.get(n/2-1)+times.get(n/2))/2e6,times.get((int)Math.ceil(.95*n)-1)/1e6);
             peers.get(0).socket.setSoLinger(true,0);
             peers.get(0).close();
@@ -190,6 +220,20 @@ public final class ServerLoadCheck {
                 Server.Session slow = Server.online.get("u0");
                 slow.socket.setSendBufferSize(1024);
                 String text = String.join("",Collections.nCopies(2000,"s"));
+                // Hold the reader idle with a real TCP backlog while measuring the healthy peer.
+                for (int i=0;i<100;i++) slow.send(text);
+                await(() -> !slow.queue.isEmpty());
+                List<Long> rtt = new ArrayList<>();
+                for (int i=0;i<40;i++) {
+                    long begin = System.nanoTime();
+                    b.send("PING");
+                    b.expect("PONG");
+                    rtt.add(System.nanoTime()-begin);
+                }
+                check(!slow.queue.isEmpty() && !slow.socket.isClosed(),"no slow backlog");
+                Collections.sort(rtt);
+                System.out.printf(Locale.ROOT,"healthy ping n=40 p50=%.3fms p95=%.3fms%n",
+                        (rtt.get(19)+rtt.get(20))/2e6,rtt.get(37)/1e6);
                 for (int i=0;i<5000 && !slow.socket.isClosed();i++) slow.send(text);
                 await(() -> !Server.online.containsKey("u0"));
                 b.send("MSG\tstill live");
@@ -221,15 +265,27 @@ public final class ServerLoadCheck {
         for (int i=0;i<5;i++) {
             start(2);
             try (Peer p = new Peer(); Socket file = new Socket(HOST,filePort)) {
+                p.send("LOGIN\tu0\tLoad39");
+                p.expect("OK\tu0");
+                p.send("JOIN\tr20\t");
+                String[] history = p.expect("PAGE\tnew").split("\t",-1);
+                check(history.length == 22,"persisted history size");
+                for (int j=0;j<20;j++)
+                    check(history[j+2].equals(Server.rooms.get("r20").history.get(j))
+                            && history[j+2].contains("\u001ftest-"),"persisted history");
+                p.send("TYPING\tr20");
                 p.send("PING");
                 p.expect("PONG");
                 await(() -> threads() >= 5);
                 stop();
+                long timers = Thread.getAllStackTraces().keySet().stream()
+                        .filter(t -> t.getName().equals("typing-expiry") && t.isDaemon()).count();
+                check(timers == 1,"shared typing timer missing or growing");
                 file.setSoTimeout(3000);
                 check(file.getInputStream().read() == -1,"file channel leak");
                 check(p.in.readLine() == null,"chat channel leak");
             }
         }
-        System.out.println("PASS 5 restart cycles on same ports");
+        System.out.println("PASS 5 restarts: history, chat/file EOF, one shared typing daemon");
     }
 }

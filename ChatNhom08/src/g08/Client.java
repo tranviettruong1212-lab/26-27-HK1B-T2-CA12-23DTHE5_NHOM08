@@ -15,7 +15,7 @@ public class Client extends JFrame {
     /** Tin riêng đến dưới dạng INFO: "[Riêng] A → B: nội dung". */
     static final Pattern PRIVATE = Pattern.compile("\\[Riêng\\] ([^→:]+) → ([^→:]+): (.*)");
     /** Lỗi trả về cho lệnh MSG/PM, dùng để biết tin nào chưa gửi được. */
-    static final String[] SEND_ERRORS = {"Bạn gửi quá nhanh", "Người nhận không", "Tin nhắn tối đa", "Lỗi cơ sở dữ liệu"};
+    static final String[] SEND_ERRORS = {"Bạn gửi quá nhanh", "Người nhận không", "PM: ", "Tin nhắn tối đa", "Lỗi cơ sở dữ liệu"};
 
     final JTextField host = new JTextField("127.0.0.1"), name = new JTextField();
     final JPasswordField pass = new JPasswordField();
@@ -322,7 +322,7 @@ public class Client extends JFrame {
 
     void connect(String cmd) {
         if (connecting) return;
-        String address = host.getText().trim(), user = clean(name.getText()), secret = clean(new String(pass.getPassword()));
+        String address = host.getText().trim(), user = clean(name.getText()), secret = passwordField(new String(pass.getPassword()));
         if (address.isEmpty()) { note("Hãy nhập địa chỉ server", true); return; }
         if (!user.matches(Server.NAME)) { note("Tên gồm 1-20 chữ, số, dấu cách, _ hoặc -", true); return; }
         if (secret.length() < 4) { note("Mật khẩu cần ít nhất 4 ký tự", true); return; }
@@ -510,11 +510,19 @@ void disconnect(String reason, boolean error) {
 
     // ---------- Gửi lệnh ----------
 
+    static String passwordField(String s) { return s.replaceAll("\\p{Cntrl}", " "); }
     static String clean(String s) { return s.replaceAll("\\p{Cntrl}", " ").trim(); }
     static String plain(String roomName) { return roomName.endsWith("*") ? roomName.substring(0, roomName.length() - 1) : roomName; }
     void send(String line) {
         ClientLink current = link;
         if (current != null) current.send(line);
+        PrintWriter writer = out;
+        if (writer != null) writeFrame(writer, line);
+    }
+
+    static void writeFrame(PrintWriter writer, String line) {
+        writer.write(line + "\n");
+        writer.flush();
     }
 
     String key() { return room + "\t" + (to == null ? "" : to); }
@@ -569,13 +577,13 @@ void disconnect(String reason, boolean error) {
     void sendJoin(String roomName, String password) {
         busy = true; // khóa gửi tới khi nhận JOINED hoặc lỗi
         update();
-        send("JOIN\t" + roomName + "\t" + clean(password));
+        send("JOIN\t" + roomName + "\t" + passwordField(password));
     }
     void create() {
         JTextField field = new JTextField(16);
         JPasswordField secret = new JPasswordField(16);
         if (!ask("Tạo phòng mới", field, "Tên phòng", field, "Mật khẩu (để trống = công khai)", secret)) return;
-        createRoom(clean(field.getText()), clean(new String(secret.getPassword())));
+        createRoom(clean(field.getText()), passwordField(new String(secret.getPassword())));
     }
     void createRoom(String roomName, String password) {
         if (!roomName.matches(Server.NAME)) {

@@ -6,7 +6,7 @@ import javax.swing.*;
 
 /** Danh sách tin nhắn dạng bong bóng. Tự tính chiều cao từng dòng theo bề rộng khung nhìn. */
 class MessageView extends JPanel implements Scrollable {
-    private static final int GAP = 8, AVATAR = 32;
+    private static final int GAP = 8, AVATAR = 32, DAY = 32;
     private final JComponent top; // nút tải tin cũ, luôn đứng đầu
 
     MessageView(JComponent top) {
@@ -30,6 +30,8 @@ class MessageView extends JPanel implements Scrollable {
 
     /** Một dòng trong khung chat. */
     abstract static class Row extends JComponent {
+        String day; // ngày của tin nhắn, null nếu không phải tin nhắn
+        boolean newDay; // tin đầu tiên của một ngày: hiện thêm dòng ngăn cách
         /** Xếp vị trí các phần bên trong và trả về chiều cao cần dùng. */
         abstract int arrange(int width);
     }
@@ -49,6 +51,32 @@ class MessageView extends JPanel implements Scrollable {
         }
     }
 
+    /** Tệp được gửi vào phòng, tải ngay tại chỗ. */
+    static class FileRow extends Row {
+        private final JPanel card = new Ui.Round(new BorderLayout(14, 0), Color.WHITE, Ui.LINE, 14);
+        final JButton save;
+        FileRow(String name, long size, Runnable download) {
+            card.setBorder(BorderFactory.createEmptyBorder(9, 14, 9, 9));
+            JPanel text = new JPanel(new GridLayout(2, 1));
+            text.setOpaque(false);
+            JLabel title = Ui.label(name, Font.BOLD, 13, Ui.INK);
+            title.setToolTipText(name);
+            text.add(title);
+            text.add(Ui.label("Tệp · " + Ui.size(size), Font.PLAIN, 11, Ui.MUTED));
+            save = Ui.button("Tải về", Ui.LINE, Ui.INK, download);
+            card.add(text);
+            card.add(save, BorderLayout.EAST);
+            add(card);
+        }
+        int arrange(int width) {
+            Dimension d = card.getPreferredSize();
+            int w = Math.min(Math.min(420, width), Math.max(240, d.width));
+            card.setBounds((width - w) / 2, 0, w, d.height);
+            card.doLayout();
+            return d.height;
+        }
+    }
+
     static class Bubble extends Row {
         private final boolean mine;
         private final Color back;
@@ -59,6 +87,9 @@ class MessageView extends JPanel implements Scrollable {
         /** other: người còn lại nếu là tin riêng, null nếu là tin nhóm. */
         Bubble(String sender, String when, String body, boolean mine, String other) {
             this.mine = mine;
+            int space = when.indexOf(' '); // "dd/MM HH:mm", tin riêng chỉ có giờ
+            day = space < 0 ? today() : when.substring(0, space);
+            when = when.substring(space + 1);
             boolean secret = other != null;
             back = secret ? Ui.PURPLE_BACK : mine ? Ui.BLUE : Color.WHITE;
             Color ink = mine && !secret ? Color.WHITE : Ui.INK;
@@ -73,21 +104,31 @@ class MessageView extends JPanel implements Scrollable {
             if (!mine) add(avatar);
         }
         int arrange(int width) {
-            int left = mine ? 0 : AVATAR + 8;
+            int y = newDay ? DAY : 0, left = mine ? 0 : AVATAR + 8;
             int max = Math.max(80, Math.min(560, (width - left) * 78 / 100) - 24);
             Dimension h = head.getPreferredSize(), t = time.getPreferredSize();
             int inner = Math.min(max, Math.max(natural(text), h.width + 12 + t.width));
             text.setSize(inner, Short.MAX_VALUE);
             int textHeight = text.getPreferredSize().height;
-            box.setBounds(mine ? width - inner - 24 : left, 0, inner + 24, h.height + textHeight + 19);
-            head.setBounds(box.x + 12, 8, Math.min(h.width, inner - t.width - 8), h.height);
-            time.setBounds(box.x + 12 + inner - t.width, 8 + (h.height - t.height) / 2, t.width, t.height);
-            text.setBounds(box.x + 12, 8 + h.height + 3, inner, textHeight);
-            avatar.setBounds(0, 0, AVATAR, AVATAR);
-            return box.height;
+            box.setBounds(mine ? width - inner - 24 : left, y, inner + 24, h.height + textHeight + 19);
+            head.setBounds(box.x + 12, y + 8, Math.min(h.width, inner - t.width - 8), h.height);
+            time.setBounds(box.x + 12 + inner - t.width, y + 8 + (h.height - t.height) / 2, t.width, t.height);
+            text.setBounds(box.x + 12, y + 8 + h.height + 3, inner, textHeight);
+            avatar.setBounds(0, y, AVATAR, AVATAR);
+            return y + box.height;
         }
         protected void paintComponent(Graphics g) {
             Graphics2D g2 = Ui.smooth(g);
+            if (newDay) {
+                String s = day.equals(today()) ? "Hôm nay" : "Ngày " + day;
+                g2.setFont(Ui.font(Font.BOLD, 11));
+                int w = g2.getFontMetrics().stringWidth(s), x = (getWidth() - w) / 2;
+                g2.setColor(Ui.LINE);
+                g2.drawLine(0, 12, x - 12, 12);
+                g2.drawLine(x + w + 12, 12, getWidth(), 12);
+                g2.setColor(Ui.MUTED);
+                g2.drawString(s, x, 16);
+            }
             g2.setColor(back);
             g2.fillRoundRect(box.x, box.y, box.width - 1, box.height - 1, 16, 16);
             if (back == Color.WHITE) {
@@ -97,6 +138,8 @@ class MessageView extends JPanel implements Scrollable {
             g2.dispose();
         }
     }
+
+    private static String today() { return new java.text.SimpleDateFormat("dd/MM").format(new java.util.Date()); }
 
     /** Vùng chữ chỉ đọc: bôi đen sao chép được, tự ngắt cả chuỗi dài không có dấu cách. */
     private static JTextArea area(String s, int size, Color color) {
@@ -121,6 +164,7 @@ class MessageView extends JPanel implements Scrollable {
     /** Duyệt từ trên xuống; khi place = true thì đặt luôn vị trí. */
     private int flow(boolean place) {
         int inner = width() - 32, y = 16;
+        String day = null;
         for (Component c : getComponents()) {
             if (!c.isVisible()) continue;
             if (c == top) {
@@ -128,7 +172,12 @@ class MessageView extends JPanel implements Scrollable {
                 if (place) c.setBounds(16 + (inner - d.width) / 2, y, d.width, d.height);
                 y += d.height + GAP;
             } else {
-                int h = ((Row) c).arrange(inner);
+                Row row = (Row) c;
+                if (row.day != null) {
+                    row.newDay = !row.day.equals(day);
+                    day = row.day;
+                }
+                int h = row.arrange(inner);
                 if (place) c.setBounds(16, y, inner, h);
                 y += h + GAP;
             }

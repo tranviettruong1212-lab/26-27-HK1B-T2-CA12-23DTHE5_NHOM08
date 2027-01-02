@@ -15,6 +15,7 @@ import javax.crypto.spec.PBEKeySpec;
 public class Server {
     static final Path DATA = Paths.get("data");
     static final String NAME = "[\\p{L}\\p{M}\\p{N}_ -]{1,20}";
+    static final int MAX_TEXT = 2000; // số ký tự tối đa của một tin nhắn
     static final Map<String, Session> online = new ConcurrentHashMap<>();
     static final Map<String, Room> rooms = new ConcurrentHashMap<>();
     static final Map<String, String> users = new ConcurrentHashMap<>(); // tên -> salt:hash
@@ -150,9 +151,11 @@ public class Server {
                     send("LEFT");
                     break;
                 case "MSG":
+                    if (tooLong(a)) return;
                     if (room != null && !a.isEmpty() && allowed()) room.post(user, clean(a));
                     break;
                 case "PM":
+                    if (tooLong(b)) return;
                     Session to = online.get(a);
                     if (to == null) { send("ERR\tNgười nhận không trực tuyến"); return; }
                     if (allowed()) {
@@ -183,6 +186,12 @@ public class Server {
             log(name + " đăng nhập");
             send("OK\t" + name);
             send(roomList());
+        }
+
+        boolean tooLong(String text) {
+            if (text.length() <= MAX_TEXT) return false;
+            send("ERR\tTin nhắn tối đa " + MAX_TEXT + " ký tự");
+            return true;
         }
 
         boolean allowed() { // chống spam: tối đa 5 tin trong 3 giây

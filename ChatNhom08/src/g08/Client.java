@@ -61,6 +61,7 @@ public class Client extends JFrame {
         bottom.add(input);
         bottom.add(Theme.button("Gửi", Theme.BLUE, this::sendMessage), BorderLayout.EAST);
         input.addActionListener(e -> sendMessage());
+        chat.setEditorKit(new WrapKit());
         chat.setEditable(false);
         JPanel center = new JPanel(new BorderLayout(0, 6));
         center.add(head, BorderLayout.NORTH);
@@ -78,6 +79,19 @@ public class Client extends JFrame {
         setSize(920, 620);
         setDefaultCloseOperation(EXIT_ON_CLOSE);
         new javax.swing.Timer(10000, e -> send("PING")).start(); // heartbeat
+    }
+
+    /** Cho phép ngắt dòng giữa chuỗi dài không có dấu cách, tránh kéo rộng khung chat. */
+    static class WrapKit extends javax.swing.text.StyledEditorKit {
+        public javax.swing.text.ViewFactory getViewFactory() {
+            javax.swing.text.ViewFactory base = super.getViewFactory();
+            return e -> !javax.swing.text.AbstractDocument.ContentElementName.equals(e.getName()) ? base.create(e)
+                    : new javax.swing.text.LabelView(e) {
+                        public float getMinimumSpan(int axis) {
+                            return axis == X_AXIS ? 0 : super.getMinimumSpan(axis);
+                        }
+                    };
+        }
     }
 
     void render() {
@@ -176,6 +190,10 @@ public class Client extends JFrame {
     void sendMessage() {
         String text = clean(input.getText());
         if (text.isEmpty() || out == null) return;
+        if (text.length() > Server.MAX_TEXT) { // giữ nguyên nội dung để người dùng rút gọn
+            status.setText("Lỗi: Tin nhắn tối đa " + Server.MAX_TEXT + " ký tự (đang có " + text.length() + ")");
+            return;
+        }
         String to = memberList.getSelectedValue();
         send(to == null ? "MSG\t" + text : "PM\t" + to + "\t" + text);
         memberList.clearSelection();

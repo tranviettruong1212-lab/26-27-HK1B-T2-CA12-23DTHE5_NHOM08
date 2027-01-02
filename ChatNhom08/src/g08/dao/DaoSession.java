@@ -2,6 +2,8 @@ package g08.dao;
 
 import java.sql.*;
 import java.util.Base64;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.NoSuchElementException;
 
 /** One callback, one thread, one fresh server connection. Let failures escape. */
@@ -58,6 +60,17 @@ public final class DaoSession {
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) throw new NoSuchElementException("Missing or inaccessible row");
                 return map.read(rs);
+            }
+        }
+    }
+
+    <T> List<T> rows(String sql, Row<T> map, Object... args) throws SQLException {
+        try (PreparedStatement ps = prepare(sql)) {
+            bind(ps, args);
+            try (ResultSet rs = ps.executeQuery()) {
+                List<T> result = new ArrayList<>();
+                while (rs.next()) result.add(map.read(rs));
+                return result;
             }
         }
     }

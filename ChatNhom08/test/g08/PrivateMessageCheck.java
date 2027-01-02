@@ -15,7 +15,7 @@ public final class PrivateMessageCheck {
         if (!ok) throw new AssertionError(label);
     }
 
-    private static final class Peer implements AutoCloseable {
+    static final class Peer implements AutoCloseable {
         final Socket client;
         final Server.Session session;
         final Thread thread;

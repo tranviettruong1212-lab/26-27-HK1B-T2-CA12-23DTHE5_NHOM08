@@ -189,7 +189,7 @@ public class Client extends JFrame {
         newButton.setVisible(false);
         input.addActionListener(e -> sendMessage());
         input.getDocument().addDocumentListener(new DocumentListener() {
-            public void insertUpdate(DocumentEvent e) { count(); }
+            public void insertUpdate(DocumentEvent e) { count(); signalTyping(); }
             public void removeUpdate(DocumentEvent e) { count(); }
             public void changedUpdate(DocumentEvent e) { }
         });
@@ -260,11 +260,25 @@ public class Client extends JFrame {
     // ---------- Trạng thái hiển thị ----------
 
     /** Đồng bộ các nút và nhãn theo trạng thái hiện tại. */
+    private final Set<String> typingUsers = new LinkedHashSet<>();
+    private long lastTyping;
+    private boolean loadingDraft;
+
+    private void signalTyping() {
+        if (loadingDraft || room == null || busy || to != null || !input.isFocusOwner()) return;
+        long now = System.nanoTime();
+        if (lastTyping != 0 && now - lastTyping < 800_000_000L) return;
+        lastTyping = now;
+        send("TYPING\t" + room);
+    }
+
     void update() {
         boolean ready = room != null && !busy;
         centerCards.show(center, room == null ? "empty" : "room");
         header.setText(room == null ? "" : room);
-        sub.setText(busy ? "Đang chuyển phòng..." : members.size() + " thành viên đang trực tuyến");
+        sub.setText(busy ? "Đang chuyển phòng..." :
+                typingUsers.isEmpty() ? members.size() + " thành viên đang trực tuyến" :
+                String.join(", ", typingUsers) + " đang gõ...");
         memberTitle.setText("THÀNH VIÊN (" + members.size() + ")");
         input.setEnabled(ready);
         sendButton.setEnabled(ready);
@@ -382,7 +396,8 @@ void disconnect(String reason, boolean error) {
     }
     pending.clear();
     input.setText("");
-    room = to = creating = null;
+    typingUsers.clear();
+        room = to = creating = null;
     busy = false;
     rooms.clear();
     members.clear();
@@ -438,6 +453,11 @@ void disconnect(String reason, boolean error) {
                         mine, mine ? m.group(2) : m.group(1)), mine);
                 break;
             }
+            case "TYPING":
+                if (p.length != 4 || !p[1].equals(room)) return;
+                if ("1".equals(p[3])) typingUsers.add(p[2]);
+                else typingUsers.remove(p[2]);
+                break;
             case "MEMBERS":
                 members.clear();
                 for (int i = 1; i < p.length; i++) members.addElement(p[i]);
@@ -464,6 +484,7 @@ void disconnect(String reason, boolean error) {
     }
 
     void enterRoom() {
+        typingUsers.clear();
         files.shared.clear();
         fileBar.setVisible(room != null);
         to = null;
@@ -529,7 +550,11 @@ void disconnect(String reason, boolean error) {
         if (input.getText().trim().isEmpty()) drafts.remove(key());
         else drafts.put(key(), input.getText());
     }
-    void loadDraft() { input.setText(room == null ? "" : drafts.getOrDefault(key(), "")); }
+    void loadDraft() {
+        loadingDraft = true;
+        try { input.setText(room == null ? "" : drafts.getOrDefault(key(), "")); }
+        finally { loadingDraft = false; }
+    }
 
     /** Đổi người nhận. Mỗi người nhận có bản nháp riêng, tránh gửi nhầm tin riêng ra cả phòng. */
     void target(String user) {

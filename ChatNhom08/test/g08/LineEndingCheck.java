@@ -40,8 +40,8 @@ public final class LineEndingCheck {
                 check(in.readLine().startsWith("ROOMS"), "initial room list");
                 String room = "Phòng "+account;
                 if (register) {
-                    exchange(client,in,"CREATE\t"+room+"\t",end,"ROOMS");
-                    check(Server.rooms.get(room).secret.isEmpty(), "empty password");
+                    exchange(client,in,"CREATE\t"+room+"\t",end,"ERR"); // phòng mới phải có mật khẩu
+                    exchange(client,in,"CREATE\t"+room+"\t"+secret,end,"ROOMS");
                     exchange(client,in,"CREATE\t"+room+"X\t"+secret,end,"ROOMS");
                 }
                 exchange(client,in,"JOIN\t"+room+"\t",end,"JOINED\t"+room);
@@ -49,8 +49,8 @@ public final class LineEndingCheck {
                 check(exchange(client,in,"MSG\t"+text,end,"MSG\t").endsWith(text),"2000");
                 exchange(client,in,"MSG\t"+text+"x",end,"ERR");
                 exchange(client,in,"LEAVE",end,"LEFT");
-                exchange(client,in,"JOIN\t"+room+"X\t"+secret.trim(),end,"ERR");
-                exchange(client,in,"JOIN\t"+room+"X\t"+secret,end,"JOINED\t"+room+"X");
+                check(!Passwords.matches(secret.trim(),Server.rooms.get(room+"X").secret), "password spaces kept");
+                exchange(client,in,"JOIN\t"+room+"X\t",end,"JOINED\t"+room+"X"); // đã tham gia: không cần mật khẩu
                 exchange(client,in,"LEAVE",end,"LEFT");
                 String frame = "PING\t"+String.join("", Collections.nCopies(3995,"z"));
                 exchange(client,in,frame,end,"PONG");

@@ -173,6 +173,38 @@ final class Ui {
         return s;
     }
 
+    static JCheckBox checkBox(String text, Color back) {
+        JCheckBox b = new JCheckBox(text);
+        b.setFont(font(Font.PLAIN, 12));
+        b.setForeground(MUTED);
+        b.setBackground(back);
+        b.setBorder(BorderFactory.createEmptyBorder());
+        return b;
+    }
+
+    /** Dung lượng dễ đọc, ví dụ 1,5 MB. */
+    static String size(long bytes) {
+        if (bytes < 1024) return bytes + " byte";
+        double n = bytes / 1024.0;
+        return n < 1024 ? String.format(new java.util.Locale("vi"), "%.1f KB", n)
+                : String.format(new java.util.Locale("vi"), "%.1f MB", n / 1024);
+    }
+
+    /** Biểu tượng cửa sổ: bong bóng chat trên nền xanh. */
+    static Image appIcon() {
+        java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(128, 128, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = smooth(img.createGraphics());
+        g.setColor(BLUE);
+        g.fillRoundRect(4, 4, 120, 120, 36, 36);
+        g.setColor(Color.WHITE);
+        g.fillRoundRect(26, 32, 76, 52, 24, 24);
+        g.fillPolygon(new int[]{42, 42, 64}, new int[]{78, 102, 80}, 3);
+        g.setColor(BLUE);
+        for (int x = 44; x <= 76; x += 16) g.fillOval(x, 54, 9, 9);
+        g.dispose();
+        return img;
+    }
+
     /** Ảnh đại diện: chữ cái đầu trên nền màu cố định theo tên. */
     static Icon avatar(String name, int size) {
         return new Icon() {

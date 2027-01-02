@@ -215,7 +215,7 @@ public final class ServerLoadCheck {
                 a.join("u0","r10");
                 b.join("u1","r10");
                 for (Peer p : Arrays.asList(a,b)) { p.send("PING"); p.expect("PONG"); }
-                race(a,b,"CREATE\tunique\t","ROOMS");
+                race(a,b,"CREATE\tunique\tmatkhau","ROOMS");
                 a.socket.setReceiveBufferSize(1024);
                 Server.Session slow = Server.online.get("u0");
                 slow.socket.setSendBufferSize(1024);

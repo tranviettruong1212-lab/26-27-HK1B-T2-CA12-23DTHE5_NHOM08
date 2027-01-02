@@ -56,8 +56,22 @@ public class ServerGUI extends JFrame {
         }
     }
     void stopServer() {
-        Server.stop();
-        setRunning(false);
+        stop.setEnabled(false);
+        new SwingWorker<Void, Void>() {
+            @Override protected Void doInBackground() {
+                Server.stop();
+                return null;
+            }
+            @Override protected void done() {
+                try {
+                    get();
+                    setRunning(false);
+                } catch (Exception e) {
+                    stop.setEnabled(true);
+                    JOptionPane.showMessageDialog(ServerGUI.this, "Không dừng được: " + e.getMessage());
+                }
+            }
+        }.execute();
     }
     void setRunning(boolean on) {
         start.setEnabled(!on);

@@ -13,7 +13,6 @@ final class FileService {
     static final Path DIR = Server.DATA.resolve("uploads");
     static final Map<String, Ticket> tickets = new ConcurrentHashMap<>();
     static final Map<String, Meta> files = new ConcurrentHashMap<>();
-    static ServerSocket server;
 
     static final class Meta {
         final String id = UUID.randomUUID().toString(), name, room, sha;
@@ -63,32 +62,9 @@ final class FileService {
         }
     }
 
-    static void start() throws IOException {
+    static ServerSocket listen(InetAddress bind, int port) throws IOException {
         Files.createDirectories(DIR);
-        ServerSocket current = listen();
-        server = current;
-        new Thread(() -> {
-            ExecutorService pool = Executors.newCachedThreadPool();
-            try {
-                while (true) {
-                    Socket c = current.accept();
-                    pool.execute(() -> serve(c));
-                }
-            } catch (IOException e) {
-                Server.log("Kênh tệp đã dừng");
-            } finally {
-                pool.shutdown();
-            }
-        }).start();
-    }
-
-    /** Bước 5 đổi dòng này sang TLS. */
-    static ServerSocket listen() throws IOException {
-        return new ServerSocket(5009);
-    }
-
-    static void stop() {
-        try { if (server != null) server.close(); } catch (IOException ignored) { }
+        return new ServerSocket(port, 50, bind);
     }
 
     static void serve(Socket c) {

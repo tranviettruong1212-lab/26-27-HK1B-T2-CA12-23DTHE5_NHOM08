@@ -19,7 +19,10 @@ public class Server {
 
     static final Set<Session> all = ConcurrentHashMap.newKeySet();
     static volatile java.util.function.Consumer<String> sink = System.out::println;
-    static ServerSocket server;
+    private static final java.util.concurrent.atomic.AtomicBoolean changing =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    static volatile TcpPool chatPool, filePool;
+    private static volatile ThreadPoolExecutor disconnects;
     static void log(String text) {
         sink.accept(new SimpleDateFormat("HH:mm:ss").format(new Date()) + "  " + text);
     }
@@ -73,14 +76,31 @@ public class Server {
         Session(Socket socket) { this.socket = socket; }
 
         /** Không chặn: client quá chậm thì bị ngắt, không làm nghẽn cả phòng. */
-        synchronized void send(String line) {
-            if (!closed && !queue.offer(line)) close();
+        void send(String line) { enqueue(line); }
+
+        private synchronized boolean enqueue(String line) {
+            if (closed || dropping) return false;
+            if (queue.offer(line)) return true;
+            dropping = true;
+            // Never close a production socket inside the room broadcast lock.
+            ThreadPoolExecutor closer = disconnects;
+            if (closer == null) close(); // standalone Session tests
+            else closer.execute(closeTask);
+            return false;
         }
-        synchronized void close() {
-            if (closed) return;
-            closed = true;
-            queue.clear();
-            if (writer != null) writer.interrupt();
+
+        private boolean dropping;
+        private final Runnable closeTask = this::close;
+
+        void close() {
+            synchronized (this) {
+                if (closed) return;
+                closed = true;
+                queue.clear();
+                if (writer != null) writer.interrupt();
+                ThreadPoolExecutor closer = disconnects;
+                if (closer != null) closer.remove(closeTask);
+            }
             try { socket.close(); } catch (IOException ignored) { }
         }
 
@@ -120,6 +140,8 @@ public class Server {
                     if (user != null) online.remove(user, this);
                     all.remove(this);
                 }
+                try { output.join(); }
+                catch (InterruptedException stop) { Thread.currentThread().interrupt(); }
                 log("Đã ngắt " + (user == null ? socket.getRemoteSocketAddress() : user));
             }
         }
@@ -150,8 +172,8 @@ public class Server {
                     if (next == null) { send("ERR\tKhông có phòng này"); return; }
                     if (!next.secret.isEmpty() && !Passwords.matches(b, next.secret)) { send("ERR\tSai mật khẩu phòng"); return; }
                     leave();
-                    room = next;
                     synchronized (next) { // lịch sử và tin mới không bị lẫn thứ tự
+                        room = next;
                         next.members.add(this);
                         send("JOINED\t" + a);
                         send(next.page("new", Integer.MAX_VALUE));
@@ -243,10 +265,7 @@ public class Server {
         }
 
         private synchronized boolean offerPrivate(String frame) {
-            if (!live()) return false;
-            if (queue.offer(frame)) return true;
-            close();
-            return false;
+            return live() && enqueue(frame);
         }
 
         boolean tooLong(String text) {
@@ -269,8 +288,8 @@ public class Server {
                 room.members.remove(this);
                 room.broadcast("INFO\t" + user + " đã rời phòng");
                 room.updateMembers();
+                room = null;
             }
-            room = null;
         }
     }
 
@@ -300,7 +319,7 @@ public class Server {
                 StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
 
-    static synchronized void start() throws IOException {
+    private static void loadData() throws IOException {
         Files.createDirectories(DATA);
         users.clear(); rooms.clear(); online.clear();
         Path u = DATA.resolve("users.txt"), r = DATA.resolve("rooms.txt");
@@ -314,35 +333,55 @@ public class Server {
             String[] p = l.split("\t", -1);
             rooms.put(p[0], new Room(p[0], p[1]));
         }
-        ServerSocket current = new ServerSocket(5008);
-        server = current;
-        FileService.start();
-        log("Server đang chạy ở cổng 5008");
-        new Thread(() -> {
-            ExecutorService pool = Executors.newCachedThreadPool();
-            try {
-                while (true) {
-                    Session accepted = new Session(current.accept());
-                    synchronized (Server.class) {
-                        if (current.isClosed() || server != current) {
-                            accepted.close();
-                            break;
-                        }
-                        all.add(accepted); // stop() must see sessions not yet scheduled
-                        pool.execute(accepted);
-                    }
-                }
-            } catch (IOException e) {
-                log("Server đã dừng");
-            } finally {
-                pool.shutdown();
-            }
-        }).start();
     }
-    static synchronized void stop() {
-        try { if (server != null) server.close(); } catch (IOException ignored) { }
-        FileService.stop();
-        for (Session x : all) x.close();
+
+    static void start() throws IOException {
+        int limit;
+        try { limit = Integer.parseInt(System.getProperty("chat.maxClients", "64")); }
+        catch (NumberFormatException e) { throw new IOException("chat.maxClients: 1..256", e); }
+        start(null, 5008, 5009, limit);
+    }
+
+    static void start(InetAddress bind, int chatPort, int filePort, int limit) throws IOException {
+        if (limit < 1 || limit > 256) throw new IOException("chat.maxClients: 1..256");
+        if (!changing.compareAndSet(false, true)) throw new IOException("Server đang chuyển trạng thái");
+        try {
+            if (chatPool != null) throw new IOException("Server chưa dừng");
+            loadData();
+            ServerSocket chat = new ServerSocket(chatPort, limit, bind);
+            ServerSocket files;
+            try { files = FileService.listen(bind, filePort); }
+            catch (IOException e) { chat.close(); throw e; }
+            disconnects = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
+                    new ArrayBlockingQueue<>(limit), r -> new Thread(r, "chat-server-close"));
+            chatPool = new TcpPool(chat, limit, true, socket -> new Session(socket).run());
+            filePool = new TcpPool(files, Math.min(16,limit), false, FileService::serve);
+            filePool.start();
+            chatPool.start();
+            log("Server đang chạy ở cổng " + chat.getLocalPort() + ", tối đa " + limit + " Client");
+        } finally { changing.set(false); }
+    }
+
+    static void stop() {
+        if (!changing.compareAndSet(false, true)) throw new IllegalStateException("Server đang chuyển trạng thái");
+        try {
+            if (chatPool == null) return;
+            chatPool.shutdown();
+            filePool.shutdown();
+            if (!chatPool.awaitStop() || !filePool.awaitStop())
+                throw new IllegalStateException("Chưa dừng hết kết nối");
+            disconnects.shutdown();
+            if (!disconnects.awaitTermination(3, TimeUnit.SECONDS))
+                throw new IllegalStateException("Chưa đóng hết socket");
+            FileService.tickets.clear();
+            disconnects = null;
+            filePool = null;
+            chatPool = null;
+            log("Server đã dừng");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Dừng Server bị gián đoạn", e);
+        } finally { changing.set(false); }
     }
 
     public static void main(String[] args) throws IOException {

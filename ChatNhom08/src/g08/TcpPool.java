@@ -60,7 +60,7 @@ final class TcpPool {
                 }
             }
         } catch (IOException ex) {
-            if (!listener.isClosed()) Server.log("Accept: " + ex.getMessage());
+            if (!listener.isClosed()) Server.log("Accept: " + ex.getClass().getSimpleName());
         } finally {
             workers.shutdown();
         }

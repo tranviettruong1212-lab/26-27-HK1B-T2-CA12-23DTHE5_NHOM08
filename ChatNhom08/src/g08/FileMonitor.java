@@ -29,13 +29,13 @@ final class FileMonitor {
             for (Iterator<Transfer> i = list.iterator(); list.size() > 200 && i.hasNext(); )
                 if (!i.next().status.equals("Đang truyền")) i.remove();
         }
-        Server.log(user + " bắt đầu " + t.kind().toLowerCase() + ": " + name + " (" + size + " byte), phòng " + room);
+        Server.log(user + " bắt đầu " + t.kind().toLowerCase() + " (" + size + " byte)");
         return t;
     }
 
     static void end(Transfer t, boolean ok) {
         t.status = ok ? "Xong" : "Thất bại";
-        Server.log(t.user + " " + t.kind().toLowerCase() + " " + t.name + ": " + t.status
+        Server.log(t.user + " " + t.kind().toLowerCase() + ": " + t.status
                 + " (" + t.done + "/" + t.size + " byte)");
     }
 

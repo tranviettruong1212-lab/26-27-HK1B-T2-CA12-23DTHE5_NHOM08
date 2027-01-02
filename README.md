@@ -58,7 +58,7 @@ Các mục sau mô tả mã nguồn tại `84f179a`, không phải kết quả n
 - Đăng ký/đăng nhập, tạo/vào/rời phòng, chat nhóm và nhắn riêng.
 - Xem thành viên và tải tối đa 50 tin mỗi trang. Server có hàng đợi riêng cho từng Client và giới hạn 5 tin trong 3 giây.
 - Mật khẩu tài khoản và phòng được băm bằng PBKDF2 với salt. Kết nối chưa dùng TLS nên mật khẩu và tin nhắn đi qua mạng ở dạng rõ.
-- Server tạo `data/`: `users.txt` lưu tài khoản, `rooms.txt` lưu phòng, `room_<mã hex tên phòng>.log` lưu lịch sử nhóm. Tin riêng không được lưu.
+- Server tạo `data/`: `users.txt` lưu tài khoản, `profiles.txt` lưu thông tin đăng ký (họ tên, email, số điện thoại, ngày sinh), `rooms.txt` lưu phòng, `room_<mã hex tên phòng>.log` lưu lịch sử nhóm. Tin riêng không được lưu.
 
 ## Chức năng dự kiến hoặc đang hoàn thiện
 

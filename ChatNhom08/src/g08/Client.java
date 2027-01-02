@@ -27,6 +27,9 @@ public class Client extends JFrame {
     final JLabel counter = Ui.label("", Font.PLAIN, 12, Ui.MUTED), target = Ui.label("", Font.BOLD, 12, Ui.PURPLE);
     final CardLayout cards = new CardLayout(), centerCards = new CardLayout();
     final JPanel screens = new JPanel(cards), center = new JPanel(centerCards);
+    final JLabel status = notice;
+    final FileUi files = new FileUi(this);
+    final JPanel fileBar = new JPanel(new FlowLayout(FlowLayout.RIGHT));
     final DefaultListModel<String> rooms = new DefaultListModel<>(), members = new DefaultListModel<>();
     final JList<String> roomList = new JList<>(rooms), memberList = new JList<>(members);
 
@@ -57,6 +60,10 @@ public class Client extends JFrame {
         screens.add(loginScreen(), "login");
         screens.add(chatScreen(), "chat");
         add(screens);
+        fileBar.add(Ui.button("G\u1eedi t\u1ec7p", Ui.BLUE, Color.WHITE, files::chooseUpload));
+        fileBar.add(Ui.button("T\u1ea3i t\u1ec7p", Ui.LINE, Ui.INK, files::chooseDownload));
+        fileBar.setVisible(false);
+        add(fileBar, BorderLayout.SOUTH);
         setMinimumSize(new Dimension(820, 520));
         setSize(1040, 680);
         setLocationByPlatform(true);
@@ -367,6 +374,8 @@ public class Client extends JFrame {
         out = null;
     }
     void disconnect(String reason, boolean error) {
+        files.shared.clear();
+        fileBar.setVisible(false);
         closeSocket();
         saveDraft();
         boolean unsure = !pending.isEmpty();
@@ -433,6 +442,8 @@ public class Client extends JFrame {
                 members.clear();
                 for (int i = 1; i < p.length; i++) members.addElement(p[i]);
                 break;
+            case "FILE": files.announced(p); break;
+            case "FILETOKEN": files.token(p); break;
             default:
         }
         update();
@@ -453,6 +464,8 @@ public class Client extends JFrame {
     }
 
     void enterRoom() {
+        files.shared.clear();
+        fileBar.setVisible(room != null);
         to = null;
         busy = false;
         oldest = 1;

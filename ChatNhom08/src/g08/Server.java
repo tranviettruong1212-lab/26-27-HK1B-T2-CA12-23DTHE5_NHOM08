@@ -217,9 +217,15 @@ public class Server {
     static String readLine(Reader in) throws IOException {
         StringBuilder b = new StringBuilder();
         for (int c; (c = in.read()) != -1; ) {
-            if (c == '\n') return b.toString();
+            if (c == '\n') {
+                int last = b.length() - 1;
+                if (last >= 0 && b.charAt(last) == '\r') b.setLength(last);
+                return b.toString();
+            }
+            // The 4001st unit is allowed only as the CR of a CRLF terminator.
+            if (b.length() >= 4000 && !(b.length() == 4000 && c == '\r'))
+                throw new IOException("Dòng quá dài");
             b.append((char) c);
-            if (b.length() > 4000) throw new IOException("Dòng quá dài");
         }
         return null;
     }

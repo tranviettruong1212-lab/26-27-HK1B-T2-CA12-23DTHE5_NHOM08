@@ -16,7 +16,7 @@ public class Client extends JFrame {
     /** Tin riêng đến dưới dạng INFO: "[Riêng] A → B: nội dung". */
     static final Pattern PRIVATE = Pattern.compile("\\[Riêng\\] ([^→:]+) → ([^→:]+): (.*)");
     /** Lỗi trả về cho lệnh MSG/PM, dùng để biết tin nào chưa gửi được. */
-    static final String[] SEND_ERRORS = {"Bạn gửi quá nhanh", "Người nhận không", "Tin nhắn tối đa", "Lỗi cơ sở dữ liệu"};
+    static final String[] SEND_ERRORS = {"Bạn gửi quá nhanh", "Người nhận không", "PM: ", "Tin nhắn tối đa", "Lỗi cơ sở dữ liệu"};
 
     final JTextField host = new JTextField("127.0.0.1"), name = new JTextField();
     final JPasswordField pass = new JPasswordField();

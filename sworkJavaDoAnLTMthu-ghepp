@@ -1,0 +1,16 @@
+[33m> d08b4da[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mfeature/2380602406-issue-7-git-config-NetBean-and-file-transfer[m[33m)[m quick-fix-Client
+[33m> 032ef17[m[33m ([m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m)[m Merge pull request #28 from tranviettruong1212-lab/feature/2380602406-issue-27-integration
+[33m> 6c39288[m[33m ([m[1;31morigin/feature/2380602406-issue-27-integration[m[33m)[m Merge branch 'main' into feature/2380602406-issue-27-integration
+[33m> 2890e75[m Merge pull request #10 from tranviettruong1212-lab/feature/2380602406-issue-7-git-config-NetBean-and-file-transfer
+[33m> bf83804[m[33m ([m[1;32mfeature/2380602406-issue-27-integration[m[33m, [m[1;32mfeature/2380602406-issue-26-integration[m[33m)[m Merge remote-tracking branch 'origin/feature/2380601813-issue-5-client-ui' into HEAD
+[33m> e8d914f[m Merge remote-tracking branch 'origin/feature/2380601924-issue-25-database-migration' into HEAD
+[33m> 0c7d3bf[m Merge remote-tracking branch 'origin/feature/2380601924-issue-23-database-dao' into HEAD
+[33m> cdc80ae[m Merge remote-tracking branch 'origin/feature/2380601924-issue-21-jdbc-connection' into HEAD
+[33m> affccd6[m Merge remote-tracking branch 'origin/feature/2380601924-issue-17-test-data' into HEAD
+[33m> d395ef6[m Merge remote-tracking branch 'origin/feature/2380601924-issue-1-readme' into HEAD
+[33m> 79c3632[m Merge remote-tracking branch 'origin/feature/2380601813-issue-3-long-message' into HEAD
+[33m> c8ba50d[m Merge remote-tracking branch 'origin/feature/2380601717-issue-13-room-permission' into HEAD
+[33m> 6a27111[m Merge remote-tracking branch 'origin/feature/2380601717-issue-12-room-admin' into HEAD
+[33m> ad7f881[m Merge remote-tracking branch 'origin/feature/2380601717-issue-11-room-create-join' into HEAD
+[33m> 5cb7f7d[m Merge remote-tracking branch 'origin/feature/2380602406-issue-7-git-config-NetBean-and-file-transfer' into HEAD
+[33m> d7014ce[m Merge remote-tracking branch 'origin/feature/2380602406-issue-6-git-improve-password' into HEAD

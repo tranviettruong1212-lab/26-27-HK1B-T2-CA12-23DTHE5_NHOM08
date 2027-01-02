@@ -373,17 +373,7 @@ public class Client extends JFrame {
         socket = null;
         out = null;
     }
-    saveDraft();
 
-
-Nguyên nhân
-Git không biết nên giữ phiên bản nào giữa hai nhánh:
-- feature/2380602406-issue-27-integration: không có đoạn xử lý file.
-- main: có đoạn xóa danh sách file chia sẻ và ẩn thanh chức năng gửi/tải file.
-Cách giải quyết
-Mình đề xuất giữ phần code của nhánh main, vì khi đăng xuất hoặc mất kết nối, ứng dụng cần xóa trạng thái file chia sẻ và ẩn thanh chức năng.
-
-Thay toàn bộ đoạn conflict bằng:
 void disconnect(String reason, boolean error) {
     files.shared.clear();
     fileBar.setVisible(false);

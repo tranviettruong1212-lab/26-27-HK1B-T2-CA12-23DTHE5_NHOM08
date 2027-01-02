@@ -115,6 +115,7 @@ public class Server {
             String b = p.length > 2 ? p[2] : "";
             if (cmd.equals("PING")) { send("PONG"); return; }
             if (user == null) {
+                if (cmd.equals("PM")) send("ERR\tPM: Bạn chưa đăng nhập");
                 if (cmd.equals("REGISTER") || cmd.equals("LOGIN")) login(cmd.equals("REGISTER"), a, b);
                 return;
             }
@@ -152,14 +153,9 @@ public class Server {
                     if (room != null && !a.isEmpty() && allowed()) room.post(user, clean(a));
                     break;
                 case "PM":
-                    if (tooLong(b)) return;
-                    Session to = online.get(a);
-                    if (to == null) { send("ERR\tNgười nhận không trực tuyến"); return; }
-                    if (allowed()) {
-                        String pm = "INFO\t[Riêng] " + user + " → " + a + ": " + clean(b);
-                        to.send(pm);
-                        if (to != this) send(pm);
-                    }
+                    if (p.length != 3 || a.isEmpty() || b.trim().isEmpty())
+                        send("ERR\tPM: Cần người nhận và nội dung");
+                    else privateMessage(a, b);
                     break;
                 case "OLDER":
                     if (room != null && a.matches("\\d{1,9}")) send(room.page("old", Integer.parseInt(a)));
@@ -187,6 +183,50 @@ public class Server {
             log(name + " đăng nhập");
             send("OK\t" + name);
             send(roomList());
+        }
+
+        private boolean live() {
+            return user != null && online.get(user) == this && all.contains(this) && !socket.isClosed();
+        }
+
+        private void privateMessage(String recipient, String body) {
+            if (tooLong(body)) return;
+            Room current = room;
+            if (current == null) {
+                send("ERR\tPM: Bạn chưa vào phòng");
+                return;
+            }
+            // JOIN/LEAVE modify members under this same lock. Never route by name alone.
+            synchronized (current) {
+                if (!live() || room != current || rooms.get(current.name) != current
+                        || !current.members.contains(this)) {
+                    send("ERR\tPM: Phiên hoặc tư cách thành viên không còn hợp lệ");
+                    return;
+                }
+                Session target = online.get(recipient);
+                if (target == null || !target.live()) {
+                    send("ERR\tNgười nhận không trực tuyến");
+                    return;
+                }
+                if (target.room != current || !current.members.contains(target)) {
+                    send("ERR\tNgười nhận không ở cùng phòng");
+                    return;
+                }
+                if (!allowed()) return;
+                String pm = "INFO\t[Riêng] " + user + " → " + recipient + ": " + clean(body);
+                if (!target.offerPrivate(pm)) {
+                    send("ERR\tPM: Người nhận đã ngắt kết nối hoặc quá tải");
+                    return;
+                }
+                if (target != this) send(pm);
+            }
+        }
+
+        private synchronized boolean offerPrivate(String frame) {
+            if (!live()) return false;
+            if (queue.offer(frame)) return true;
+            close();
+            return false;
         }
 
         boolean tooLong(String text) {

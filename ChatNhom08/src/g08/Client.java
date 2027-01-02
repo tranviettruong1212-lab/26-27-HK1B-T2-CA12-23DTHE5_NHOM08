@@ -373,25 +373,39 @@ public class Client extends JFrame {
         socket = null;
         out = null;
     }
-    void disconnect(String reason, boolean error) {
-        files.shared.clear();
-        fileBar.setVisible(false);
-        closeSocket();
-        saveDraft();
-        boolean unsure = !pending.isEmpty();
-        for (String[] x : pending) drafts.merge(x[0], x[1], (old, text) -> old); // giữ lại, không tự gửi lại
-        pending.clear();
-        input.setText("");
-        room = to = creating = null;
-        busy = false;
-        rooms.clear();
-        members.clear();
-        view.clear();
-        me = "";
-        cards.show(screens, "login");
-        note(unsure ? reason + ". Có tin chưa rõ đã gửi hay chưa." : reason, error);
-        update();
+    saveDraft();
+
+
+Nguyên nhân
+Git không biết nên giữ phiên bản nào giữa hai nhánh:
+- feature/2380602406-issue-27-integration: không có đoạn xử lý file.
+- main: có đoạn xóa danh sách file chia sẻ và ẩn thanh chức năng gửi/tải file.
+Cách giải quyết
+Mình đề xuất giữ phần code của nhánh main, vì khi đăng xuất hoặc mất kết nối, ứng dụng cần xóa trạng thái file chia sẻ và ẩn thanh chức năng.
+
+Thay toàn bộ đoạn conflict bằng:
+void disconnect(String reason, boolean error) {
+    files.shared.clear();
+    fileBar.setVisible(false);
+
+    closeSocket();
+    saveDraft();
+    boolean unsure = !pending.isEmpty();
+    for (String[] x : pending) {
+        drafts.merge(x[0], x[1], (old, text) -> old);
     }
+    pending.clear();
+    input.setText("");
+    room = to = creating = null;
+    busy = false;
+    rooms.clear();
+    members.clear();
+    view.clear();
+    me = "";
+    cards.show(screens, "login");
+    note(unsure ? reason + ". Có tin chưa rõ đã gửi hay chưa." : reason, error);
+    update();
+}
 
     // ---------- Nhận dữ liệu ----------
 

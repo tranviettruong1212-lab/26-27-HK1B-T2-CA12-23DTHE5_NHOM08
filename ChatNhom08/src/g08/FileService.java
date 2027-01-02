@@ -74,7 +74,7 @@ final class FileService {
             DataOutputStream out = new DataOutputStream(s.getOutputStream());
             Ticket t = tickets.remove(in.readUTF()); // dùng một lần
             if (t == null || t.expires < System.currentTimeMillis() || !allowed(t.owner, t.meta)) {
-                Server.log("Từ chối kết nối truyền tệp từ " + s.getRemoteSocketAddress()); out.writeUTF("ERR"); return;
+                Server.log("Từ chối kết nối truyền tệp từ " + s.getInetAddress().getHostAddress()); out.writeUTF("ERR"); return;
             }
             out.writeUTF("OK");
             Path file = DIR.resolve(t.meta.id);
@@ -107,7 +107,7 @@ final class FileService {
                 }
             }
         } catch (IOException e) {
-            Server.log("Lỗi truyền tệp: " + e.getMessage());
+            Server.log("Lỗi truyền tệp: " + e.getClass().getSimpleName());
         }
     }
 

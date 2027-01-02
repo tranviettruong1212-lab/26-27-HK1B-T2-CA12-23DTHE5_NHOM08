@@ -76,6 +76,50 @@ public final class SessionCheck {
         }
     }
 
+    private static long loggedIn(String name) {
+        return Server.sessionSnapshot().stream().filter(row -> row.username.equals(name)
+                && row.status == Server.SessionStatus.LOGGED_IN).count();
+    }
+
+    private static void monitoring(String hash, List<String> logs) throws Exception {
+        String digest = String.join("", Collections.nCopies(64,"a"));
+        String token;
+        try (Peer peer = new Peer()) {
+            peer.send("PING");
+            peer.expect("PONG");
+            List<Server.SessionInfo> before = Server.sessionSnapshot();
+            check(before.size() == 1 && before.get(0).status == Server.SessionStatus.CONNECTED
+                    && before.get(0).username.isEmpty()
+                    && before.get(0).ip.equals(HeartbeatCheck.HOST.getHostAddress()), "connected snapshot");
+            try {
+                before.clear();
+                throw new AssertionError("mutable snapshot");
+            } catch (UnsupportedOperationException expected) { }
+            peer.send("LOGIN\tUser\tFakePassword04");
+            peer.expect("ERR");
+            check(loggedIn("User") == 0, "failed login");
+            peer.login("User");
+            check(loggedIn("User") == 1 && before.get(0).username.isEmpty(), "stable snapshot");
+            peer.join();
+            peer.send("PM\tUser\tPrivate04");
+            check(peer.expect("INFO\t[Riêng]").endsWith("Private04"), "PM delivered");
+            peer.send("FILEUP\tHidden04\t1\t" + digest);
+            token = peer.expect("FILETOKEN\tUP\t").split("\t")[2];
+            FileMonitor.end(FileMonitor.begin("User","Room04","Hidden04",true,1),false);
+            peer.send("UNKNOWN\tRaw04");
+            peer.send("LOGOUT");
+            peer.thread.join(5000);
+            check(Server.sessionSnapshot().isEmpty(), "logout snapshot");
+        }
+        String output = String.join("\n", logs);
+        check(output.contains("User đăng nhập") && output.contains("User đăng xuất"), "lifecycle log");
+        for (String secret : Arrays.asList("FakePassword04","Demo35","Private04","Hidden04",
+                "Room04","Raw04",digest,token,"FILETOKEN","LOGIN\t","PM\t"))
+            check(!output.contains(secret), "sensitive log");
+        for (String part : hash.split(":")) check(!output.contains(part), "password hash or salt");
+        System.out.println("PASS immutable snapshots and safe logs");
+    }
+
     private static void reconnect() throws Exception {
         try (Peer observer = new Peer(); Peer first = new Peer(); Peer next = new Peer()) {
             observer.login("Watch");
@@ -92,16 +136,19 @@ public final class SessionCheck {
                 first.client.close();
                 until(first.session.socket::isClosed,"RST");
                 next.login("User");
+                check(loggedIn("User") == 1, "stale snapshot during replacement");
             }
             check("MEMBERS\tWatch".equals(observer.expect("MEMBERS")),"stale member");
             until(() -> !first.thread.isAlive(),"old session cleanup");
             check(Server.online.get("User") == next.session,"replacement lost");
+            check(loggedIn("User") == 1, "replacement snapshot lost");
             next.join();
             next.send("LOGOUT");
             check(next.input.readLine() == null,"logout EOF");
             until(() -> !Server.online.containsKey("User"),"logout");
             try (Peer again = new Peer()) {
                 again.login("User");
+                check(loggedIn("User") == 1, "relogin snapshot");
                 again.send("PING");
                 again.expect("PONG");
             }
@@ -160,6 +207,14 @@ public final class SessionCheck {
                         peer.login(user);
                         peer.join();
                         ready.await(15,TimeUnit.SECONDS);
+                        check(Server.sessionSnapshot().size() == CLIENTS, "missing concurrent session");
+                        ready.await(15,TimeUnit.SECONDS);
+                        for (int n = 0; n < 100; n++) {
+                            Set<String> names = new HashSet<>();
+                            for (Server.SessionInfo row : Server.sessionSnapshot())
+                                check(row.status == Server.SessionStatus.LOGGED_IN
+                                        && names.add(row.username), "inconsistent snapshot");
+                        }
                         peer.send("PING");
                         peer.expect("PONG");
                     }
@@ -173,19 +228,21 @@ public final class SessionCheck {
 
     public static void main(String[] args) throws Exception {
         Files.createDirectory(Server.DATA);
-        Server.sink = line -> {};
+        List<String> logs = new CopyOnWriteArrayList<>();
+        Server.sink = logs::add;
         String hash = Passwords.hash("Demo35");
         Server.users.put("Watch",hash);
         Server.users.put("User",hash);
         for (int i = 0; i < CLIENTS; i++) Server.users.put("Test"+i,hash);
         Server.rooms.put("Lobby",new Server.Room("Lobby",""));
+        monitoring(hash, logs);
         reconnect();
         slowPeer();
         stalledWrites();
         simultaneous();
         until(() -> Thread.getAllStackTraces().keySet().stream()
                 .noneMatch(t -> t.getName().equals("chat-server-writer")),"writers");
-        check(Server.online.isEmpty() && Server.all.isEmpty()
+        check(Server.sessionSnapshot().isEmpty() && Server.online.isEmpty() && Server.all.isEmpty()
                 && Server.rooms.get("Lobby").members.isEmpty(),"session leak");
         System.out.println("PASS online=0 sessions=0 members=0 writers=0");
     }

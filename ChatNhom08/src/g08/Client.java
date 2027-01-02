@@ -1,121 +1,359 @@
 package g08;
 
 import java.awt.*;
+import java.awt.event.*;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.text.SimpleDateFormat;
+import java.util.*;
+import java.util.regex.*;
 import javax.swing.*;
+import javax.swing.event.*;
 
-/** Client Swing. */
+/** Client Swing. Mạng chạy ở luồng riêng, mọi thay đổi giao diện chạy trên EDT. */
 public class Client extends JFrame {
-    final JTextField host = new JTextField("127.0.0.1", 10), name = new JTextField(8), input = new JTextField();
-    final JPasswordField pass = new JPasswordField(8);
-    final JTextPane chat = new JTextPane();
-    final CardLayout cards = new CardLayout();
-    final JPanel screens = new JPanel(cards);
-    final JLabel header = Theme.title("Chọn một phòng để bắt đầu", 16, Theme.DARK);
-    String me = "";
+    /** Tin riêng đến dưới dạng INFO: "[Riêng] A → B: nội dung". */
+    static final Pattern PRIVATE = Pattern.compile("\\[Riêng\\] ([^→:]+) → ([^→:]+): (.*)");
+    /** Lỗi trả về cho lệnh MSG/PM, dùng để biết tin nào chưa gửi được. */
+    static final String[] SEND_ERRORS = {"Bạn gửi quá nhanh", "Người nhận không", "Tin nhắn tối đa", "Lỗi cơ sở dữ liệu"};
+
+    final JTextField host = new JTextField("127.0.0.1"), name = new JTextField();
+    final JPasswordField pass = new JPasswordField();
+    final Ui.HintField input = new Ui.HintField();
+    final JLabel loginNote = Ui.label(" ", Font.PLAIN, 12, Ui.RED), notice = Ui.label(" ", Font.PLAIN, 12, Ui.MUTED);
+    final JLabel header = Ui.label("", Font.BOLD, 17, Ui.INK), sub = Ui.label("", Font.PLAIN, 12, Ui.MUTED);
+    final JLabel profile = Ui.label("", Font.BOLD, 14, Color.WHITE), memberTitle = Ui.label("THÀNH VIÊN", Font.BOLD, 11, Ui.MUTED);
+    final JLabel counter = Ui.label("", Font.PLAIN, 12, Ui.MUTED), target = Ui.label("", Font.BOLD, 12, Ui.PURPLE);
+    final CardLayout cards = new CardLayout(), centerCards = new CardLayout();
+    final JPanel screens = new JPanel(cards), center = new JPanel(centerCards);
+    final JLabel status = notice;
+    final FileUi files = new FileUi(this);
+    final JPanel fileBar = new JPanel(new FlowLayout(FlowLayout.RIGHT));
     final DefaultListModel<String> rooms = new DefaultListModel<>(), members = new DefaultListModel<>();
     final JList<String> roomList = new JList<>(rooms), memberList = new JList<>(members);
-    final JLabel status = new JLabel("Chưa kết nối");
-    final ArrayList<String> lines = new ArrayList<>();
+
+    final JButton loginButton = Ui.button("Đăng nhập", Ui.BLUE, Color.WHITE, () -> connect("LOGIN"));
+    final JButton registerButton = Ui.button("Tạo tài khoản mới", Ui.LINE, Ui.INK, () -> connect("REGISTER"));
+    final JButton olderButton = Ui.button("Tải tin cũ hơn", Ui.LINE, Ui.INK, this::older);
+    final JButton newButton = Ui.button("↓ Có tin nhắn mới", Ui.BLUE, Color.WHITE, this::toBottom);
+    final JButton leaveButton = Ui.button("Rời phòng", Ui.LINE, Ui.INK, this::leave);
+    final JButton sendButton = Ui.button("Gửi", Ui.BLUE, Color.WHITE, this::sendMessage);
+    final MessageView view = new MessageView(olderButton);
+    final JScrollPane scroll = Ui.scroll(view, Ui.BACK);
+    final JPanel targetBar = new Ui.Round(new BorderLayout(), Ui.PURPLE_BACK, null, 10);
+    final javax.swing.Timer noticeTimer = new javax.swing.Timer(6000, e -> notice.setText(" "));
+
+    String me = "", room, to; // to = người nhận riêng, null = gửi cả phòng
+    String creating, creatingPass; // phòng vừa tạo, tự vào khi có trong danh sách
+    boolean busy, connecting; // busy = đang chờ trả lời JOIN/LEAVE
+    int oldest = 1, lastExtent, lastMax;
+    boolean follow = true; // đang bám theo tin mới nhất
+    final Map<String, String> drafts = new HashMap<>(); // phòng + người nhận -> nội dung đang soạn
+    final Deque<String[]> pending = new ArrayDeque<>(); // tin chờ xác nhận: {khóa bản nháp, nội dung}
     Socket socket;
+    String server; // địa chỉ của kết nối đang mở
     PrintWriter out;
-    int oldest = 1;
-    final FileUi files = new FileUi(this);
 
     Client() {
         super("Chat Nhóm 08");
-        JPanel form = new JPanel(new GridLayout(0, 1, 0, 6));
-        form.setBackground(Color.WHITE);
-        form.setBorder(BorderFactory.createEmptyBorder(24, 36, 24, 36));
-        form.add(Theme.title("CHAT NHÓM 08", 24, Theme.BLUE));
-        form.add(new JLabel("Địa chỉ server")); form.add(host);
-        form.add(new JLabel("Tên tài khoản")); form.add(name);
-        form.add(new JLabel("Mật khẩu")); form.add(pass);
-        form.add(Theme.button("Đăng nhập", Theme.BLUE, () -> connect("LOGIN")));
-        form.add(Theme.button("Đăng ký", Theme.DARK, () -> connect("REGISTER")));
-        pass.addActionListener(e -> connect("LOGIN"));
-        JPanel login = new JPanel(new GridBagLayout());
-        login.setBackground(Theme.LIGHT);
-        login.add(form);
-
-        JPanel actions = new JPanel(new GridLayout(0, 1, 0, 4));
-        actions.add(Theme.button("Vào phòng", Theme.BLUE, this::join));
-        actions.add(Theme.button("Tạo phòng", Theme.GREEN, this::create));
-        actions.add(Theme.button("Rời phòng", Theme.DARK, () -> send("LEAVE")));
-        actions.add(Theme.button("Đăng xuất", Theme.RED, this::disconnect));
-        JPanel left = Theme.panel("PHÒNG CHAT", roomList);
-        left.add(actions, BorderLayout.SOUTH);
-        left.setPreferredSize(new Dimension(180, 0));
-        JPanel right = Theme.panel("THÀNH VIÊN", memberList);
-        right.setPreferredSize(new Dimension(150, 0));
-        roomList.setFixedCellHeight(30);
-        memberList.setFixedCellHeight(28);
-        memberList.setToolTipText("Chọn một người để nhắn riêng");
-
-        JPanel head = new JPanel(new BorderLayout());
-        head.add(header);
-        head.add(Theme.button("Tin cũ hơn", Theme.DARK, () -> send("OLDER\t" + oldest)), BorderLayout.EAST);
-        JPanel bottom = new JPanel(new BorderLayout(6, 0));
-        bottom.add(input);
-        JPanel buttons = new JPanel(new GridLayout(1, 0, 4, 0));
-        buttons.add(Theme.button("Gửi", Theme.BLUE, this::sendMessage));
-        buttons.add(Theme.button("Gửi tệp", Theme.GREEN, files::chooseUpload));
-        buttons.add(Theme.button("Tải tệp", Theme.DARK, files::chooseDownload));
-        bottom.add(buttons, BorderLayout.EAST);
-        input.addActionListener(e -> sendMessage());
-        chat.setEditable(false);
-        JPanel center = new JPanel(new BorderLayout(0, 6));
-        center.add(head, BorderLayout.NORTH);
-        center.add(new JScrollPane(chat));
-        center.add(bottom, BorderLayout.SOUTH);
-        JPanel main = new JPanel(new BorderLayout(8, 0));
-        main.add(left, BorderLayout.WEST);
-        main.add(center);
-        main.add(right, BorderLayout.EAST);
-
-        screens.add(login, "login");
-        screens.add(main, "chat");
+        screens.add(loginScreen(), "login");
+        screens.add(chatScreen(), "chat");
         add(screens);
-        add(status, BorderLayout.SOUTH);
-        setSize(920, 620);
+        fileBar.add(Ui.button("G\u1eedi t\u1ec7p", Ui.BLUE, Color.WHITE, files::chooseUpload));
+        fileBar.add(Ui.button("T\u1ea3i t\u1ec7p", Ui.LINE, Ui.INK, files::chooseDownload));
+        fileBar.setVisible(false);
+        add(fileBar, BorderLayout.SOUTH);
+        setMinimumSize(new Dimension(820, 520));
+        setSize(1040, 680);
+        setLocationByPlatform(true);
         setDefaultCloseOperation(EXIT_ON_CLOSE);
+        noticeTimer.setRepeats(false);
+        update();
         new javax.swing.Timer(10000, e -> send("PING")).start(); // heartbeat
     }
 
-    void render() {
-        chat.setText("");
-        javax.swing.text.StyledDocument doc = chat.getStyledDocument();
-        for (String line : lines) {
-            javax.swing.text.SimpleAttributeSet style = new javax.swing.text.SimpleAttributeSet();
-            boolean info = line.startsWith("* "), mine = !info && line.substring(line.indexOf(']') + 2).startsWith(me + ": ");
-            javax.swing.text.StyleConstants.setFontSize(style, info ? 12 : 14);
-            javax.swing.text.StyleConstants.setForeground(style, info ? Color.GRAY : mine ? Theme.BLUE : Theme.DARK);
-            javax.swing.text.StyleConstants.setAlignment(style, info ? 1 : mine ? 2 : 0);
-            javax.swing.text.StyleConstants.setSpaceBelow(style, 6);
-            int start = doc.getLength();
-            try { doc.insertString(start, line + "\n", style); } catch (javax.swing.text.BadLocationException ignored) { }
-            doc.setParagraphAttributes(start, line.length() + 1, style, false);
-        }
-        chat.setCaretPosition(doc.getLength());
+    // ---------- Dựng giao diện ----------
+
+    private JPanel loginScreen() {
+        JPanel form = new Ui.Round(new GridBagLayout(), Color.WHITE, Ui.LINE, 20);
+        form.setBorder(BorderFactory.createEmptyBorder(30, 36, 28, 36));
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridx = 0;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.weightx = 1;
+        add(form, c, Ui.label("Chat Nhóm 08", Font.BOLD, 26, Ui.INK), 0);
+        add(form, c, Ui.label("Đăng nhập để vào phòng chat", Font.PLAIN, 14, Ui.MUTED), 4);
+        addField(form, c, "Địa chỉ server", host);
+        addField(form, c, "Tên tài khoản", name);
+        addField(form, c, "Mật khẩu", pass);
+        add(form, c, loginNote, 10);
+        add(form, c, loginButton, 8);
+        add(form, c, registerButton, 8);
+        name.addActionListener(e -> pass.requestFocusInWindow());
+        pass.addActionListener(e -> connect("LOGIN"));
+        form.setPreferredSize(new Dimension(390, form.getPreferredSize().height));
+        JPanel page = new JPanel(new GridBagLayout());
+        page.setBackground(Theme.LIGHT);
+        page.add(form);
+        return page;
+    }
+    private static void add(JPanel form, GridBagConstraints c, JComponent x, int gap) {
+        c.insets = new Insets(gap, 0, 0, 0);
+        form.add(x, c);
+    }
+    private static void addField(JPanel form, GridBagConstraints c, String text, JTextField field) {
+        JLabel l = Ui.label(text, Font.BOLD, 12, Ui.INK);
+        l.setLabelFor(field);
+        add(form, c, l, 14);
+        add(form, c, Ui.field(field), 5);
     }
 
-    void connect(String cmd) {
-        try {
-            if (socket == null || socket.isClosed()) {
-                Socket s = new Socket();
-                s.connect(new InetSocketAddress(host.getText().trim(), 5008), 3000);
-                s.setSoTimeout(30000);
-                socket = s;
-                out = new PrintWriter(new OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8), true);
-                new Thread(() -> listen(s)).start();
+    private JPanel chatScreen() {
+        JPanel page = new JPanel(new BorderLayout());
+        page.add(sidebar(), BorderLayout.WEST);
+        JPanel empty = new JPanel(new GridBagLayout());
+        empty.setBackground(Ui.BACK);
+        empty.add(Ui.label("Chọn một phòng bên trái để bắt đầu trò chuyện", Font.PLAIN, 15, Ui.MUTED));
+        center.add(empty, "empty");
+        center.add(roomScreen(), "room");
+        page.add(center);
+        return page;
+    }
+
+    private JPanel sidebar() {
+        JPanel side = new JPanel(new BorderLayout(0, 10));
+        side.setBackground(Ui.SIDE);
+        side.setPreferredSize(new Dimension(230, 0));
+        side.setBorder(BorderFactory.createEmptyBorder(16, 12, 14, 12));
+        JPanel top = column();
+        profile.setIconTextGap(10);
+        top.add(profile);
+        top.add(Box.createVerticalStrut(20));
+        top.add(Ui.label("PHÒNG CHAT", Font.BOLD, 11, Ui.SIDE_TEXT));
+        side.add(top, BorderLayout.NORTH);
+
+        list(roomList, Ui.SIDE, 38, () -> join(roomList.getSelectedValue()));
+        roomList.setCellRenderer((l, value, i, selected, focus) -> {
+            boolean locked = value.endsWith("*"), on = plain(value).equals(room);
+            JLabel x = Ui.label(plain(value), on ? Font.BOLD : Font.PLAIN, 14, on ? Color.WHITE : Ui.SIDE_TEXT);
+            x.setIcon(Ui.room(locked));
+            return cell(x, on ? Ui.SIDE_ON : Ui.SIDE, selected && l.hasFocus() ? Ui.SIDE_TEXT : null);
+        });
+        side.add(Ui.scroll(roomList, Ui.SIDE));
+        JPanel actions = new JPanel(new GridLayout(0, 1, 0, 8));
+        actions.setOpaque(false);
+        actions.add(Ui.button("+ Tạo phòng", Ui.BLUE, Color.WHITE, this::create));
+        actions.add(Ui.button("Đăng xuất", Ui.SIDE_ON, Color.WHITE, () -> disconnect("Đã đăng xuất", false)));
+        side.add(actions, BorderLayout.SOUTH);
+        return side;
+    }
+
+    private JPanel roomScreen() {
+        JPanel head = new JPanel(new BorderLayout());
+        head.setBackground(Color.WHITE);
+        head.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, Ui.LINE),
+                BorderFactory.createEmptyBorder(11, 18, 11, 16)));
+        JPanel titles = column();
+        titles.add(header);
+        titles.add(sub);
+        head.add(titles);
+        head.add(leaveButton, BorderLayout.EAST);
+
+        targetBar.setBorder(BorderFactory.createEmptyBorder(5, 12, 5, 5));
+        targetBar.add(target);
+        JButton cancel = Ui.button("Quay lại chat nhóm", Ui.PURPLE_BACK, Ui.PURPLE, () -> target(null));
+        cancel.setBorder(BorderFactory.createEmptyBorder(4, 8, 4, 8));
+        targetBar.add(cancel, BorderLayout.EAST);
+        JPanel extras = new JPanel(new BorderLayout(0, 6));
+        extras.setOpaque(false);
+        extras.add(newButton, BorderLayout.NORTH);
+        extras.add(targetBar);
+        JPanel line = new JPanel(new BorderLayout(8, 0));
+        line.setOpaque(false);
+        line.add(Ui.field(input));
+        line.add(sendButton, BorderLayout.EAST);
+        JPanel foot = new JPanel(new BorderLayout());
+        foot.setOpaque(false);
+        foot.add(notice);
+        foot.add(counter, BorderLayout.EAST);
+        JPanel bottom = new JPanel(new BorderLayout(0, 6));
+        bottom.setBackground(Color.WHITE);
+        bottom.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, Ui.LINE),
+                BorderFactory.createEmptyBorder(10, 16, 8, 16)));
+        bottom.add(extras, BorderLayout.NORTH);
+        bottom.add(line);
+        bottom.add(foot, BorderLayout.SOUTH);
+        newButton.setVisible(false);
+        input.addActionListener(e -> sendMessage());
+        input.getDocument().addDocumentListener(new DocumentListener() {
+            public void insertUpdate(DocumentEvent e) { count(); }
+            public void removeUpdate(DocumentEvent e) { count(); }
+            public void changedUpdate(DocumentEvent e) { }
+        });
+        scroll.getViewport().addComponentListener(new ComponentAdapter() {
+            public void componentResized(ComponentEvent e) { view.revalidate(); }
+        });
+        scroll.getVerticalScrollBar().addAdjustmentListener(e -> scrolled());
+
+        JPanel right = new JPanel(new BorderLayout(0, 8));
+        right.setBackground(Color.WHITE);
+        right.setPreferredSize(new Dimension(190, 0));
+        right.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 1, 0, 0, Ui.LINE),
+                BorderFactory.createEmptyBorder(18, 10, 10, 10)));
+        right.add(memberTitle, BorderLayout.NORTH);
+        list(memberList, Color.WHITE, 42, () -> {
+            String x = memberList.getSelectedValue();
+            if (x != null && !x.equals(me)) target(x);
+        });
+        memberList.setToolTipText("Bấm vào một người để nhắn riêng");
+        memberList.setCellRenderer((l, value, i, selected, focus) -> {
+            JLabel x = Ui.label(value.equals(me) ? value + " (bạn)" : value, Font.PLAIN, 13, Ui.INK);
+            x.setIcon(Ui.avatar(value, 26));
+            return cell(x, value.equals(to) ? Ui.PURPLE_BACK : Color.WHITE, selected && l.hasFocus() ? Ui.MUTED : null);
+        });
+        right.add(Ui.scroll(memberList, Color.WHITE));
+
+        JPanel chat = new JPanel(new BorderLayout());
+        chat.add(head, BorderLayout.NORTH);
+        chat.add(scroll);
+        chat.add(bottom, BorderLayout.SOUTH);
+        JPanel page = new JPanel(new BorderLayout());
+        page.add(chat);
+        page.add(right, BorderLayout.EAST);
+        return page;
+    }
+
+    private static JPanel column() {
+        JPanel p = new JPanel();
+        p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
+        p.setOpaque(false);
+        return p;
+    }
+    private static JComponent cell(JLabel x, Color back, Color line) {
+        x.setIconTextGap(9);
+        x.setBorder(BorderFactory.createEmptyBorder(0, 10, 0, 6));
+        JPanel p = new Ui.Round(new BorderLayout(), back, line, 10);
+        p.add(x);
+        return p;
+    }
+    /** Bấm chuột hoặc nhấn Enter để chọn một mục. */
+    private static void list(JList<String> l, Color back, int height, Runnable action) {
+        l.setBackground(back);
+        l.setFixedCellHeight(height);
+        l.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        l.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        l.addMouseListener(new MouseAdapter() {
+            public void mouseClicked(MouseEvent e) {
+                int i = l.locationToIndex(e.getPoint());
+                if (i >= 0 && l.getCellBounds(i, i).contains(e.getPoint())) action.run();
             }
-            send(cmd + "\t" + clean(name.getText()) + "\t" + clean(new String(pass.getPassword())));
-        } catch (IOException e) {
-            status.setText("Không kết nối được: " + e.getMessage());
-        }
+        });
+        l.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "choose");
+        l.getActionMap().put("choose", new AbstractAction() {
+            public void actionPerformed(ActionEvent e) { action.run(); }
+        });
+    }
+
+    // ---------- Trạng thái hiển thị ----------
+
+    /** Đồng bộ các nút và nhãn theo trạng thái hiện tại. */
+    void update() {
+        boolean ready = room != null && !busy;
+        centerCards.show(center, room == null ? "empty" : "room");
+        header.setText(room == null ? "" : room);
+        sub.setText(busy ? "Đang chuyển phòng..." : members.size() + " thành viên đang trực tuyến");
+        memberTitle.setText("THÀNH VIÊN (" + members.size() + ")");
+        input.setEnabled(ready);
+        sendButton.setEnabled(ready);
+        leaveButton.setEnabled(ready);
+        sendButton.setBackground(to == null ? Ui.BLUE : Ui.PURPLE);
+        input.setHint(to == null ? "Nhắn cho cả phòng" : "Nhắn riêng cho " + to);
+        targetBar.setVisible(to != null);
+        target.setText(to == null ? "" : "Chỉ " + to + " thấy tin này");
+        olderButton.setVisible(oldest > 1);
+        loginButton.setEnabled(!connecting);
+        registerButton.setEnabled(!connecting);
+        roomList.repaint();
+        memberList.repaint();
+    }
+    void note(String text, boolean error) {
+        JLabel l = me.isEmpty() ? loginNote : notice;
+        l.setForeground(error ? Ui.RED : Ui.MUTED);
+        l.setText(text.isEmpty() ? " " : text);
+        noticeTimer.restart();
+    }
+    void count() {
+        int n = clean(input.getText()).length();
+        counter.setText(n < Server.MAX_TEXT * 9 / 10 ? "" : n + "/" + Server.MAX_TEXT);
+        counter.setForeground(n > Server.MAX_TEXT ? Ui.RED : Ui.MUTED);
+    }
+    boolean atBottom() {
+        JScrollBar b = scroll.getVerticalScrollBar();
+        return b.getValue() + b.getVisibleAmount() >= b.getMaximum() - 40;
+    }
+    /** Khung nhìn hoặc nội dung đổi kích thước thì vẫn bám cuối; người dùng tự cuộn thì ghi nhận vị trí mới. */
+    void scrolled() {
+        JScrollBar b = scroll.getVerticalScrollBar();
+        boolean resized = b.getVisibleAmount() != lastExtent || b.getMaximum() != lastMax;
+        lastExtent = b.getVisibleAmount();
+        lastMax = b.getMaximum();
+        if (resized && follow) b.setValue(b.getMaximum());
+        else follow = atBottom();
+        if (follow) newButton.setVisible(false);
+    }
+    void toBottom() {
+        scroll.validate();
+        JScrollBar b = scroll.getVerticalScrollBar();
+        b.setValue(b.getMaximum());
+        newButton.setVisible(false);
+    }
+    /** Chỉ cuộn xuống khi đang ở cuối hoặc là tin của mình, để không cắt ngang lúc đọc tin cũ. */
+    void append(MessageView.Row row, boolean mine) {
+        boolean down = mine || atBottom();
+        view.append(row);
+        if (down) toBottom();
+        else newButton.setVisible(true);
+    }
+
+    // ---------- Kết nối ----------
+
+    void connect(String cmd) {
+        if (connecting) return;
+        String address = host.getText().trim(), user = clean(name.getText()), secret = clean(new String(pass.getPassword()));
+        if (address.isEmpty()) { note("Hãy nhập địa chỉ server", true); return; }
+        if (!user.matches(Server.NAME)) { note("Tên gồm 1-20 chữ, số, dấu cách, _ hoặc -", true); return; }
+        if (secret.length() < 4) { note("Mật khẩu cần ít nhất 4 ký tự", true); return; }
+        String line = cmd + "\t" + user + "\t" + secret;
+        if (socket != null && !socket.isClosed() && address.equals(server)) { send(line); return; }
+        closeSocket();
+        connecting = true;
+        note("Đang kết nối...", false);
+        update();
+        new Thread(() -> { // không để giao diện đứng trong lúc chờ mạng
+            Socket s = new Socket();
+            try {
+                s.connect(new InetSocketAddress(address, 5008), 3000);
+                s.setSoTimeout(30000);
+                PrintWriter w = new PrintWriter(new OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8), true);
+                SwingUtilities.invokeLater(() -> {
+                    connecting = false;
+                    socket = s;
+                    server = address;
+                    out = w;
+                    new Thread(() -> listen(s)).start();
+                    send(line);
+                    update();
+                });
+            } catch (IOException | IllegalArgumentException e) {
+                try { s.close(); } catch (IOException ignored) { }
+                SwingUtilities.invokeLater(() -> {
+                    connecting = false;
+                    note("Không kết nối được tới " + address, true);
+                    update();
+                });
+            }
+        }).start();
     }
 
     void listen(Socket s) {
@@ -127,40 +365,79 @@ public class Client extends JFrame {
             }
         } catch (IOException ignored) {
         }
-        SwingUtilities.invokeLater(() -> { if (s == socket) disconnect(); });
+        SwingUtilities.invokeLater(() -> { if (s == socket) disconnect("Mất kết nối với server", true); });
     }
+
+    void closeSocket() {
+        try { if (socket != null) socket.close(); } catch (IOException ignored) { }
+        socket = null;
+        out = null;
+    }
+    void disconnect(String reason, boolean error) {
+        files.shared.clear();
+        fileBar.setVisible(false);
+        closeSocket();
+        saveDraft();
+        boolean unsure = !pending.isEmpty();
+        for (String[] x : pending) drafts.merge(x[0], x[1], (old, text) -> old); // giữ lại, không tự gửi lại
+        pending.clear();
+        input.setText("");
+        room = to = creating = null;
+        busy = false;
+        rooms.clear();
+        members.clear();
+        view.clear();
+        me = "";
+        cards.show(screens, "login");
+        note(unsure ? reason + ". Có tin chưa rõ đã gửi hay chưa." : reason, error);
+        update();
+    }
+
+    // ---------- Nhận dữ liệu ----------
 
     void receive(String[] p) {
         switch (p[0]) {
             case "OK":
+                if (!p[1].equals(profile.getText())) drafts.clear(); // bản nháp của tài khoản khác
                 me = p[1];
                 pass.setText("");
-                lines.clear();
-                header.setText("Chọn một phòng để bắt đầu");
-                status.setText("Đã đăng nhập: " + me);
+                loginNote.setText(" ");
+                notice.setText(" ");
+                profile.setText(me);
+                profile.setIcon(Ui.avatar(me, 34));
+                setTitle("Chat Nhóm 08 - " + me);
                 cards.show(screens, "chat");
                 break;
-            case "ERR": status.setText("Lỗi: " + p[1]); break;
-            case "ROOMS":
-                rooms.clear();
-                for (int i = 1; i < p.length; i++) rooms.addElement(p[i]);
-                break;
+            case "ERR": error(p[1]); break;
+            case "ROOMS": showRooms(Arrays.asList(p).subList(1, p.length)); break;
             case "JOINED":
-                lines.clear(); oldest = 1; files.shared.clear();
-                header.setText("# " + p[1]);
-                status.setText("Đang ở phòng: " + p[1]);
+                saveDraft();
+                room = p[1];
+                enterRoom();
+                input.requestFocusInWindow();
                 break;
             case "LEFT":
-                lines.clear(); members.clear(); oldest = 1; files.shared.clear();
-                status.setText("Đã rời phòng");
-                header.setText("Chọn một phòng để bắt đầu");
+                saveDraft();
+                room = null;
+                members.clear();
+                enterRoom();
                 break;
-            case "PAGE":
-                for (int i = p.length - 1; i >= 2; i--) lines.add(0, format(p[i]));
-                if (p.length > 2) oldest = Integer.parseInt(p[2].split("\u001f")[0]);
+            case "PAGE": showPage(p); break;
+            case "MSG": {
+                String[] f = p[1].split("\u001f", 4);
+                if (f[2].equals(me)) pending.poll();
+                append(bubble(p[1]), f[2].equals(me));
                 break;
-            case "MSG": lines.add(format(p[1])); break;
-            case "INFO": lines.add("* " + p[1]); break;
+            }
+            case "INFO": {
+                Matcher m = PRIVATE.matcher(p[1]);
+                if (!m.matches()) { append(new MessageView.Info(p[1], Ui.MUTED), false); break; }
+                boolean mine = m.group(1).equals(me);
+                if (mine) pending.poll();
+                append(new MessageView.Bubble(m.group(1), new SimpleDateFormat("HH:mm").format(new Date()), m.group(3),
+                        mine, mine ? m.group(2) : m.group(1)), mine);
+                break;
+            }
             case "MEMBERS":
                 members.clear();
                 for (int i = 1; i < p.length; i++) members.addElement(p[i]);
@@ -169,49 +446,158 @@ public class Client extends JFrame {
             case "FILETOKEN": files.token(p); break;
             default:
         }
-        if (p[0].matches("OK|JOINED|LEFT|PAGE|MSG|INFO")) render();
+        update();
     }
 
-    String format(String row) {
-        String[] f = row.split("\u001f", 4);
-        return "[" + f[1] + "] " + f[2] + ": " + f[3];
+    void showRooms(java.util.List<String> names) {
+        String selected = roomList.getSelectedValue();
+        java.util.List<String> sorted = new ArrayList<>(names);
+        sorted.sort(java.text.Collator.getInstance(new Locale("vi")));
+        rooms.clear();
+        for (String x : sorted) rooms.addElement(x);
+        roomList.setSelectedValue(selected, false);
+        if (creating != null && (names.contains(creating) || names.contains(creating + "*"))) {
+            String x = creating;
+            creating = null;
+            sendJoin(x, creatingPass);
+        }
     }
+
+    void enterRoom() {
+        files.shared.clear();
+        fileBar.setVisible(room != null);
+        to = null;
+        busy = false;
+        oldest = 1;
+        view.clear();
+        newButton.setVisible(false);
+        loadDraft();
+    }
+
+    void showPage(String[] p) {
+        java.util.List<MessageView.Row> rows = new ArrayList<>();
+        for (int i = 2; i < p.length; i++) rows.add(bubble(p[i]));
+        oldest = rows.isEmpty() ? 1 : Integer.parseInt(p[2].split("\u001f")[0]);
+        olderButton.setEnabled(true);
+        JViewport port = scroll.getViewport();
+        int before = view.getPreferredSize().height, y = port.getViewPosition().y;
+        olderButton.setVisible(oldest > 1);
+        view.prepend(rows);
+        if (p[1].equals("new")) { toBottom(); return; }
+        scroll.validate(); // giữ nguyên tin đang đọc ở chỗ cũ
+        port.setViewPosition(new Point(0, Math.max(0, y + view.getPreferredSize().height - before)));
+    }
+    MessageView.Row bubble(String row) {
+        String[] f = row.split("\u001f", 4);
+        return new MessageView.Bubble(f[2], f[1], f[3], f[2].equals(me), null);
+    }
+
+    void error(String text) {
+        note(text, true);
+        olderButton.setEnabled(true);
+        boolean sending = false;
+        for (String x : SEND_ERRORS) sending |= text.startsWith(x);
+        if (sending && !pending.isEmpty()) { // server trả lời theo đúng thứ tự gửi
+            String[] x = pending.poll();
+            if (x[0].equals(key()) && input.getText().isEmpty()) input.setText(x[1]);
+            else if (!x[0].equals(key()) && !drafts.containsKey(x[0])) drafts.put(x[0], x[1]);
+            else append(new MessageView.Info("Chưa gửi được: " + x[1], Ui.RED), true);
+        } else {
+            busy = false;
+            creating = null;
+        }
+    }
+
+    // ---------- Gửi lệnh ----------
+
     static String clean(String s) { return s.replaceAll("\\p{Cntrl}", " ").trim(); }
+    static String plain(String roomName) { return roomName.endsWith("*") ? roomName.substring(0, roomName.length() - 1) : roomName; }
     void send(String line) {
         if (out != null) out.println(line);
     }
+
+    String key() { return room + "\t" + (to == null ? "" : to); }
+    void saveDraft() {
+        if (room == null) return;
+        if (input.getText().trim().isEmpty()) drafts.remove(key());
+        else drafts.put(key(), input.getText());
+    }
+    void loadDraft() { input.setText(room == null ? "" : drafts.getOrDefault(key(), "")); }
+
+    /** Đổi người nhận. Mỗi người nhận có bản nháp riêng, tránh gửi nhầm tin riêng ra cả phòng. */
+    void target(String user) {
+        if (room == null || busy) return;
+        saveDraft();
+        to = user;
+        loadDraft();
+        update();
+        input.requestFocusInWindow();
+    }
+
     void sendMessage() {
         String text = clean(input.getText());
-        if (text.isEmpty() || out == null) return;
-        String to = memberList.getSelectedValue();
+        if (text.isEmpty() || out == null || room == null || busy) return;
+        if (text.length() > Server.MAX_TEXT) { // giữ nguyên nội dung để người dùng rút gọn
+            note("Tin nhắn tối đa " + Server.MAX_TEXT + " ký tự", true);
+            return;
+        }
+        if (to != null && !members.contains(to)) { note(to + " không còn trong phòng", true); return; }
+        pending.add(new String[]{key(), text});
         send(to == null ? "MSG\t" + text : "PM\t" + to + "\t" + text);
-        memberList.clearSelection();
         input.setText("");
     }
-    void join() {
-        String r = roomList.getSelectedValue();
-        if (r == null) return;
+    void older() {
+        olderButton.setEnabled(false);
+        send("OLDER\t" + oldest);
+    }
+    void leave() {
+        busy = true;
+        update();
+        send("LEAVE");
+    }
+    void join(String value) {
+        if (value == null || busy || plain(value).equals(room)) return;
         String password = "";
-        if (r.endsWith("*")) {
-            password = JOptionPane.showInputDialog(this, "Mật khẩu phòng");
-            if (password == null) return;
-            r = r.substring(0, r.length() - 1);
+        if (value.endsWith("*")) {
+            JPasswordField field = new JPasswordField(16);
+            if (!ask("Vào phòng " + plain(value), field, "Mật khẩu phòng", field)) return;
+            password = new String(field.getPassword());
         }
-        send("JOIN\t" + r + "\t" + clean(password));
+        sendJoin(plain(value), password);
+    }
+    void sendJoin(String roomName, String password) {
+        busy = true; // khóa gửi tới khi nhận JOINED hoặc lỗi
+        update();
+        send("JOIN\t" + roomName + "\t" + clean(password));
     }
     void create() {
-        String r = JOptionPane.showInputDialog(this, "Tên phòng mới");
-        if (r == null) return;
-        String password = JOptionPane.showInputDialog(this, "Mật khẩu (để trống = công khai)");
-        if (password != null) send("CREATE\t" + clean(r) + "\t" + clean(password));
+        JTextField field = new JTextField(16);
+        JPasswordField secret = new JPasswordField(16);
+        if (!ask("Tạo phòng mới", field, "Tên phòng", field, "Mật khẩu (để trống = công khai)", secret)) return;
+        createRoom(clean(field.getText()), clean(new String(secret.getPassword())));
     }
-    void disconnect() {
-        try { if (socket != null) socket.close(); } catch (IOException ignored) { }
-        socket = null;
-        out = null;
-        rooms.clear(); members.clear(); files.shared.clear();
-        status.setText("Đã ngắt kết nối");
-        cards.show(screens, "login");
+    void createRoom(String roomName, String password) {
+        if (!roomName.matches(Server.NAME)) {
+            JOptionPane.showMessageDialog(this, "Tên phòng gồm 1-20 chữ, số, dấu cách, _ hoặc -");
+            return;
+        }
+        if (rooms.contains(roomName) || rooms.contains(roomName + "*")) {
+            JOptionPane.showMessageDialog(this, "Phòng đã tồn tại");
+            return;
+        }
+        creating = roomName;
+        creatingPass = password;
+        send("CREATE\t" + roomName + "\t" + password);
+    }
+    private boolean ask(String title, JComponent first, Object... parts) {
+        JOptionPane pane = new JOptionPane(parts, JOptionPane.PLAIN_MESSAGE, JOptionPane.OK_CANCEL_OPTION);
+        JDialog d = pane.createDialog(this, title);
+        d.addWindowListener(new WindowAdapter() {
+            public void windowOpened(WindowEvent e) { first.requestFocusInWindow(); }
+        });
+        d.setVisible(true);
+        d.dispose();
+        return Integer.valueOf(JOptionPane.OK_OPTION).equals(pane.getValue());
     }
 
     public static void main(String[] args) {

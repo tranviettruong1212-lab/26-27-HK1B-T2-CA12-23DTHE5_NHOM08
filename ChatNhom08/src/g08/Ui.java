@@ -173,6 +173,14 @@ final class Ui {
         return s;
     }
 
+    static void item(JPopupMenu menu, String text, Color color, Runnable action) {
+        JMenuItem i = new JMenuItem(text);
+        i.setFont(font(Font.PLAIN, 13));
+        i.setForeground(color);
+        i.addActionListener(e -> action.run());
+        menu.add(i);
+    }
+
     static JCheckBox checkBox(String text, Color back) {
         JCheckBox b = new JCheckBox(text);
         b.setFont(font(Font.PLAIN, 12));

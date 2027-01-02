@@ -15,9 +15,10 @@ final class FileService {
     static final Map<String, Meta> files = new ConcurrentHashMap<>();
 
     static final class Meta {
-        final String id = UUID.randomUUID().toString(), name, room, sha;
+        final String id = UUID.randomUUID().toString(), name, sha;
+        final Server.Room room; // giữ phòng chứ không giữ tên, vì phòng có thể đổi tên
         final long size;
-        Meta(String name, String room, long size, String sha) {
+        Meta(String name, Server.Room room, long size, String sha) {
             this.name = name; this.room = room; this.size = size; this.sha = sha;
         }
     }
@@ -31,7 +32,13 @@ final class FileService {
 
     static boolean allowed(Server.Session s, Meta m) {
         Server.Room r = s.room;
-        return Server.all.contains(s) && r != null && r.name.equals(m.room);
+        return Server.all.contains(s) && r != null && r == m.room;
+    }
+
+    /** Phòng bị xóa: không ai tải được các tệp của phòng nữa, kể cả phòng mới trùng tên. */
+    static void forget(Server.Room room) {
+        files.values().removeIf(m -> m.room == room);
+        tickets.values().removeIf(t -> t.meta.room == room);
     }
 
     static String issue(Server.Session s, Meta m, boolean upload) {
@@ -50,16 +57,22 @@ final class FileService {
         if (r == null) { s.send("ERR\tHãy vào phòng trước"); return; }
         for (int i = 0; i < p.length; i++) p[i] = p[i].trim(); // client Windows gửi CRLF
         if (p[0].equals("FILEUP")) {
+            if (r.mutedFor(s.user) > 0) { s.send("ERR\tKhông gửi được tệp vì bạn đang bị tắt tiếng"); return; }
             if (p.length != 4 || !p[2].matches("\\d{1,10}") || Long.parseLong(p[2]) > MAX
                     || !p[3].matches("[0-9a-f]{64}") || Server.clean(p[1]).trim().isEmpty()) {
                 s.send("ERR\tThông tin tệp không hợp lệ"); return;
             }
-            s.send(issue(s, new Meta(Server.clean(p[1]).trim(), r.name, Long.parseLong(p[2]), p[3]), true));
+            s.send(issue(s, new Meta(Server.clean(p[1]).trim(), r, Long.parseLong(p[2]), p[3]), true));
         } else {
             Meta m = p.length == 2 ? files.get(p[1]) : null;
             if (m == null || !allowed(s, m)) { Server.log(s.user + " bị từ chối tải tệp"); s.send("ERR\tKhông được tải tệp này"); return; }
             s.send(issue(s, m, false));
         }
+    }
+
+    private static boolean muted(Ticket t) {
+        Server.Room r = t.owner.room;
+        return r != null && r.mutedFor(t.owner.user) > 0;
     }
 
     static ServerSocket listen(InetAddress bind, int port) throws IOException {
@@ -73,12 +86,13 @@ final class FileService {
             DataInputStream in = new DataInputStream(s.getInputStream());
             DataOutputStream out = new DataOutputStream(s.getOutputStream());
             Ticket t = tickets.remove(in.readUTF()); // dùng một lần
-            if (t == null || t.expires < System.currentTimeMillis() || !allowed(t.owner, t.meta)) {
+            if (t == null || t.expires < System.currentTimeMillis() || !allowed(t.owner, t.meta)
+                    || t.upload && muted(t)) {
                 Server.log("Từ chối kết nối truyền tệp từ " + s.getInetAddress().getHostAddress()); out.writeUTF("ERR"); return;
             }
             out.writeUTF("OK");
             Path file = DIR.resolve(t.meta.id);
-            FileMonitor.Transfer m = FileMonitor.begin(t.owner.user, t.meta.room, t.meta.name, t.upload, t.meta.size);
+            FileMonitor.Transfer m = FileMonitor.begin(t.owner.user, t.meta.room.name, t.meta.name, t.upload, t.meta.size);
             if (t.upload) {
                 Path tmp = DIR.resolve(t.meta.id + ".part");
                 boolean ok = false;
@@ -90,9 +104,9 @@ final class FileService {
                     Files.deleteIfExists(tmp);
                 }
                 out.writeUTF(ok ? "OK" : "ERR");
-                if (ok) {
+                Server.Room r = t.meta.room;
+                if (ok && Server.rooms.get(r.name) == r) { // phòng có thể vừa bị xóa
                     files.put(t.meta.id, t.meta);
-                    Server.Room r = Server.rooms.get(t.meta.room);
                     r.broadcast("INFO\t" + t.owner.user + " đã gửi tệp " + t.meta.name);
                     r.broadcast("FILE\t" + t.meta.id + "\t" + t.meta.name + "\t" + t.meta.size);
                 }

@@ -22,5 +22,5 @@ public class Room {
     public String name() { return name; }
     public String owner() { return owner; }
     public boolean locked() { return passwordHash != null; }
-    public Set<String> members() { return Set.copyOf(members); }
+    public Set<String> members() { return Collections.unmodifiableSet(new LinkedHashSet<>(members)); }
 }

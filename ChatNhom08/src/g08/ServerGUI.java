@@ -7,7 +7,7 @@ import javax.swing.table.DefaultTableModel;
 
 /** Bảng điều khiển Server. */
 public class ServerGUI extends JFrame {
-    final DefaultTableModel clients = model("Tài khoản", "Địa chỉ", "Phòng"), rooms = model("Phòng", "Mã phòng", "Loại", "Đang online", "Số tin");
+    final DefaultTableModel clients = model("Tài khoản", "Địa chỉ", "Phòng"), rooms = model("Phòng", "Mã phòng", "Chủ phòng", "Loại", "Đang online", "Số tin");
     final JTable clientTable = new JTable(clients);
     final JTextArea logArea = new JTextArea(9, 0);
     final JLabel state = Theme.title("● Đã dừng", 14, Theme.RED);
@@ -128,7 +128,7 @@ public class ServerGUI extends JFrame {
         rooms.setRowCount(0);
         for (Server.Room r : Server.rooms.values())
             synchronized (r) {
-                rooms.addRow(new Object[]{r.name, r.code, r.secret.isEmpty() ? "Công khai" : "Riêng tư", r.members.size(), r.history.size()});
+                rooms.addRow(new Object[]{r.name, r.code, r.owner, r.secret.isEmpty() ? "Công khai" : "Riêng tư", r.members.size(), r.history.size()});
             }
     }
     public static void main(String[] args) {

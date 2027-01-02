@@ -10,7 +10,7 @@ import java.util.concurrent.*;
 
 /** Server chat đa luồng. Giao thức: mỗi dòng UTF-8 là LỆNH\ttham số... */
 public class Server {
-    private static final ScheduledExecutorService typingTimer =
+    static final ScheduledExecutorService typingTimer =
             Executors.newSingleThreadScheduledExecutor(task -> {
                 Thread thread = new Thread(task, "typing-expiry");
                 thread.setDaemon(true);
@@ -76,20 +76,38 @@ public class Server {
     }
 
     static class Room {
-        final String name, secret, code; // secret rỗng = phòng công khai
+        final String code;
+        volatile String name, secret; // secret rỗng = phòng công khai
+        volatile String owner = ""; // rỗng = phòng từ phiên bản cũ, chưa có chủ
+        final Set<String> kicked = ConcurrentHashMap.newKeySet(), invited = ConcurrentHashMap.newKeySet();
+        final Map<String, Long> mutedUntil = new ConcurrentHashMap<>();
         final Set<String> joined = ConcurrentHashMap.newKeySet(); // tài khoản đã tham gia, lần sau không cần mật khẩu
         final Set<Session> members = new HashSet<>();
         final List<String> history = new ArrayList<>();
-        final Path file;
+        volatile Path file;
         Room(String name, String secret) throws IOException { this(name, secret, newCode()); }
         Room(String name, String secret, String code) throws IOException {
             this.code = code;
             this.name = name;
             this.secret = secret;
+            file = log(name);
+            if (Files.exists(file)) history.addAll(Files.readAllLines(file, StandardCharsets.UTF_8));
+        }
+        static Path log(String name) {
             StringBuilder hex = new StringBuilder();
             for (byte b : name.getBytes(StandardCharsets.UTF_8)) hex.append(String.format("%02x", b));
-            file = DATA.resolve("room_" + hex + ".log");
-            if (Files.exists(file)) history.addAll(Files.readAllLines(file, StandardCharsets.UTF_8));
+            return DATA.resolve("room_" + hex + ".log");
+        }
+        /** Số giây còn bị tắt tiếng, 0 nếu được nhắn. */
+        long mutedFor(String user) {
+            Long until = mutedUntil.get(user);
+            return until == null ? 0 : Math.max(0, (until - System.currentTimeMillis() + 999) / 1000);
+        }
+        /** ROLES phòng chủ_phòng người_bị_tắt_tiếng... */
+        String roles() {
+            StringBuilder b = new StringBuilder("ROLES\t" + name + "\t" + owner);
+            for (String user : mutedUntil.keySet()) if (mutedFor(user) > 0) b.append('\t').append(user);
+            return b.toString();
         }
         synchronized void broadcast(String line) {
             for (Session s : members) s.send(line);
@@ -231,24 +249,27 @@ public class Server {
                     if (b.length() < 4) { send("ERR\tMật khẩu phòng cần ít nhất 4 ký tự"); return; }
                     Room created;
                     synchronized (rooms) {
-                        if (rooms.containsKey(a)) { send("ERR\tPhòng đã tồn tại"); return; }
+                        if (RoomControl.taken(a, null)) { send("ERR\tPhòng đã tồn tại"); return; }
+                        RoomControl.archive(Room.log(a), "cu"); // lịch sử sót lại của phòng đã xóa
                         created = new Room(a, Passwords.hash(b));
+                        created.owner = user;
+                        RoomControl.append(created);
                         append(DATA.resolve("room_codes.txt"), a + "\t" + created.code);
                         append(DATA.resolve("rooms.txt"), a + "\t" + created.secret);
                         rooms.put(a, created);
                     }
-                    remember(created); // người tạo là thành viên đầu tiên
+                    synchronized (created) { remember(created); } // người tạo là chủ phòng và là thành viên đầu tiên
                     break;
                 case "FIND": { // tìm phòng bằng mã, chưa vào phòng
                     Room found = lookup(a);
                     if (found != null) send("FOUND\t" + found.code + "\t" + found.name + "\t"
-                            + (found.joined.contains(user) ? "MEMBER" : found.secret.isEmpty() ? "OPEN" : "LOCKED"));
+                            + (found.joined.contains(user) ? "MEMBER" : found.secret.isEmpty() || found.invited.contains(user) ? "OPEN" : "LOCKED"));
                     break;
                 }
                 case "ENTER": { // vào phòng bằng mã và mật khẩu
                     Room found = lookup(a);
                     if (found == null) return;
-                    if (!found.joined.contains(user) && !found.secret.isEmpty() && !Passwords.matches(b, found.secret)) {
+                    if (!found.joined.contains(user) && !found.invited.contains(user) && !found.secret.isEmpty() && !Passwords.matches(b, found.secret)) {
                         missed();
                         send("ERR\tSai mật khẩu phòng");
                         return;
@@ -275,10 +296,12 @@ public class Server {
                     break;
                 case "MSG":
                     if (tooLong(a)) return;
-                    if (room != null && !a.isEmpty() && allowed()) {
-                        synchronized (room) {
-                            stopTyping(room);
-                            room.post(user, clean(a));
+                    Room current = room;
+                    if (current != null && !a.isEmpty() && allowed()) {
+                        synchronized (current) {
+                            if (room != current || muted(current)) return; // vừa bị đuổi hoặc đang bị tắt tiếng
+                            stopTyping(current);
+                            current.post(user, clean(a));
                         }
                     }
                     break;
@@ -288,14 +311,19 @@ public class Server {
                     else privateMessage(a, b);
                     break;
                 case "OLDER":
-                    if (room != null && a.matches("\\d{1,9}")) send(room.page("old", Integer.parseInt(a)));
+                    Room reading = room;
+                    if (reading != null && a.matches("\\d{1,9}")) send(reading.page("old", Integer.parseInt(a)));
                     break;
                 case "FILEUP":
                 case "FILEGET":
                     FileService.command(this, p);
                     break;
+                case "DECLINE":
+                    RoomControl.decline(this, a);
+                    break;
                 default:
-                    send("ERR\tLệnh không hợp lệ");
+                    if (RoomControl.COMMANDS.contains(cmd)) RoomControl.handle(this, cmd, cmd.equals("PASSWORD") && p.length > 1 ? p[1] : a, b);
+                    else send("ERR\tLệnh không hợp lệ");
             }
         }
 
@@ -319,6 +347,8 @@ public class Server {
             log(name + " đăng nhập");
             send("OK\t" + name);
             send(roomList(user));
+            String invites = RoomControl.invites(user);
+            if (!invites.equals("INVITES")) send(invites);
         }
 
         private int misses;
@@ -334,6 +364,9 @@ public class Server {
             if (found == null) {
                 missed();
                 send("ERR\tKhông tìm thấy phòng có mã này");
+            } else if (found.kicked.contains(user)) {
+                send("ERR\tBạn đã bị đuổi khỏi phòng này, cần chủ phòng mời lại");
+                return null;
             }
             return found;
         }
@@ -346,22 +379,32 @@ public class Server {
         private void enter(Room next) throws IOException {
             leave();
             synchronized (next) { // lịch sử và tin mới không bị lẫn thứ tự
+                if (rooms.get(next.name) != next || next.kicked.contains(user)) { // vừa bị xóa hoặc bị đuổi
+                    send("LEFT");
+                    send("ERR\tBạn không vào được phòng này");
+                    return;
+                }
                 room = next;
                 next.members.add(this);
                 send("JOINED\t" + next.name);
                 send("CODE\t" + next.name + "\t" + next.code);
+                send(next.roles());
                 send(next.page("new", Integer.MAX_VALUE));
                 next.broadcast("INFO\t" + user + " đã vào phòng");
                 next.updateMembers();
+                if (!next.joined.contains(user)) remember(next);
             }
-            if (!next.joined.contains(user)) remember(next);
         }
 
         /** Ghi nhận tài khoản đã tham gia phòng và cập nhật danh sách phòng của riêng tài khoản đó. */
-        private void remember(Room r) throws IOException {
-            append(DATA.resolve("room_members.txt"), r.name + "\t" + user);
+        private void remember(Room r) throws IOException { // nơi gọi đang giữ khóa của phòng
             r.joined.add(user);
+            append(DATA.resolve("room_members.txt"), r.name + "\t" + user);
             send(roomList(user));
+            if (r.invited.remove(user)) { // lời mời chỉ dùng một lần
+                RoomControl.saveAdmin();
+                send(RoomControl.invites(user));
+            }
         }
 
         private boolean live() {
@@ -382,6 +425,7 @@ public class Server {
                     send("ERR\tPM: Phiên hoặc tư cách thành viên không còn hợp lệ");
                     return;
                 }
+                if (muted(current)) return;
                 Session target = online.get(recipient);
                 if (target == null || !target.live()) {
                     send("ERR\tNgười nhận không trực tuyến");
@@ -411,6 +455,12 @@ public class Server {
             return true;
         }
 
+        private boolean muted(Room r) {
+            long left = r.mutedFor(user);
+            if (left > 0) send("ERR\tBạn đang bị tắt tiếng, còn " + RoomControl.duration(left));
+            return left > 0;
+        }
+
         boolean allowed() { // chống spam: tối đa 5 tin trong 3 giây
             long now = System.currentTimeMillis();
             if (now - windowStart > 3000) { windowStart = now; count = 0; }
@@ -432,6 +482,7 @@ public class Server {
                     return;
                 }
                 long now = System.nanoTime();
+                if (current.mutedFor(user) > 0) return;
                 if (lastTyping != 0 && now - lastTyping < TimeUnit.MILLISECONDS.toNanos(500)) return;
                 if (typingExpiry == null) notifyTyping(current, "1");
                 else typingExpiry.cancel(false);
@@ -458,14 +509,25 @@ public class Server {
         }
 
         void leave() {
-            if (room == null) return;
-            synchronized (room) {
-                stopTyping(room);
-                room.members.remove(this);
-                room.broadcast("INFO\t" + user + " đã rời phòng");
-                room.updateMembers();
+            Room current = room;
+            if (current == null) return;
+            synchronized (current) {
+                if (room != current) return; // vừa bị đưa ra khỏi phòng
+                stopTyping(current);
+                current.members.remove(this);
+                current.broadcast("INFO\t" + user + " đã rời phòng");
+                current.updateMembers();
                 room = null;
             }
+        }
+
+        /** Bị đuổi hoặc phòng bị xóa. Nơi gọi đang giữ khóa của phòng. */
+        void removedFrom(Room current, String reason) {
+            stopTyping(current);
+            current.members.remove(this);
+            room = null;
+            send("LEFT");
+            send("REMOVED\t" + current.name + "\t" + reason);
         }
     }
 
@@ -538,6 +600,7 @@ public class Server {
                 }
             Files.write(m, rows, StandardCharsets.UTF_8);
         }
+        RoomControl.load();
     }
 
     static void start() throws IOException {

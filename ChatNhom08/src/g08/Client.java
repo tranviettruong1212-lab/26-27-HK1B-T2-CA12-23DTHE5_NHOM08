@@ -15,7 +15,7 @@ public class Client extends JFrame {
     /** Tin riêng đến dưới dạng INFO: "[Riêng] A → B: nội dung". */
     static final Pattern PRIVATE = Pattern.compile("\\[Riêng\\] ([^→:]+) → ([^→:]+): (.*)");
     /** Lỗi trả về cho lệnh MSG/PM, dùng để biết tin nào chưa gửi được. */
-    static final String[] SEND_ERRORS = {"Bạn gửi quá nhanh", "Người nhận không", "PM: ", "Tin nhắn tối đa", "Lỗi cơ sở dữ liệu"};
+    static final String[] SEND_ERRORS = {"Bạn gửi quá nhanh", "Người nhận không", "PM: ", "Tin nhắn tối đa", "Bạn đang bị tắt tiếng", "Lỗi cơ sở dữ liệu"};
 
     final JTextField host = new JTextField("127.0.0.1"), name = new JTextField();
     final JPasswordField pass = new JPasswordField();
@@ -28,6 +28,12 @@ public class Client extends JFrame {
     final Ui.HintField codeField = new Ui.HintField(); // tìm phòng bằng mã
     final JTextArea codeNote = new JTextArea();
     final JPanel noRooms = new JPanel(new BorderLayout()); // gợi ý khi chưa tham gia phòng nào
+    String owner = ""; // chủ của phòng đang mở, rỗng nếu phòng cũ chưa có chủ
+    final Set<String> muted = new HashSet<>(); // người đang bị tắt tiếng trong phòng
+    final JButton manageButton = Ui.button("Quản lý phòng", Ui.LINE, Ui.INK, this::manageMenu);
+    final JPanel inviteBox = column(); // lời mời đang chờ trả lời
+    final JLabel emptyNote = Ui.label(" ", Font.BOLD, 14, Ui.RED); // lý do vừa bị đưa ra khỏi phòng
+    java.util.function.Consumer<String> retry; // mở lại hộp thoại quản lý kèm lỗi server trả về
     String roomCode = ""; // mã của phòng đang mở
     boolean registering; // đang ở màn hình đăng ký
     final JLabel loginNote = Ui.label(" ", Font.PLAIN, 12, Ui.RED), notice = Ui.label(" ", Font.PLAIN, 12, Ui.MUTED);
@@ -205,6 +211,8 @@ public class Client extends JFrame {
         empty.setBackground(Ui.BACK);
         GridBagConstraints c = new GridBagConstraints();
         c.gridx = 0;
+        empty.add(emptyNote, c);
+        c.insets = new Insets(12, 0, 0, 0);
         empty.add(Ui.label("Chào mừng bạn đến Chat Nhóm 08", Font.BOLD, 20, Ui.INK), c);
         c.insets = new Insets(8, 0, 0, 0);
         empty.add(Ui.label("Chọn một phòng bên trái để trò chuyện.", Font.PLAIN, 14, Ui.MUTED), c);
@@ -269,7 +277,11 @@ public class Client extends JFrame {
         noRooms.add(Ui.label("Bạn chưa tham gia phòng nào", Font.PLAIN, 13, Ui.SIDE_TEXT), BorderLayout.NORTH);
         JPanel list = new JPanel(new BorderLayout());
         list.setOpaque(false);
-        list.add(noRooms, BorderLayout.NORTH);
+        JPanel above = new JPanel(new BorderLayout());
+        above.setOpaque(false);
+        above.add(inviteBox, BorderLayout.NORTH);
+        above.add(noRooms);
+        list.add(above, BorderLayout.NORTH);
         list.add(Ui.scroll(roomList, Ui.SIDE));
         side.add(list);
         JPanel actions = new JPanel(new GridLayout(0, 1, 0, 8));
@@ -354,15 +366,26 @@ public class Client extends JFrame {
         right.add(info, BorderLayout.NORTH);
         list(memberList, Color.WHITE, 42, () -> {
             String x = memberList.getSelectedValue();
-            if (x != null && !x.equals(me)) target(x);
+            if (x == null || x.equals(me)) return;
+            if (isOwner()) memberMenu(x);
+            else target(x);
         });
-        memberList.setToolTipText("Bấm vào một người để nhắn riêng");
         memberList.setCellRenderer((l, value, i, selected, focus) -> {
-            JLabel x = Ui.label(value.equals(me) ? value + " (bạn)" : value, Font.PLAIN, 13, Ui.INK);
-            x.setIcon(Ui.avatar(value, 26));
-            return cell(x, value.equals(to) ? Ui.PURPLE_BACK : Color.WHITE, selected && l.hasFocus() ? Ui.MUTED : null);
+            String role = value.equals(owner) ? "Chủ phòng" : muted.contains(value) ? "Đang bị tắt tiếng" : null;
+            JLabel icon = new JLabel(Ui.avatar(value, 26));
+            JPanel text = new JPanel(new GridLayout(0, 1));
+            text.setOpaque(false);
+            text.add(Ui.label(value.equals(me) ? value + " (bạn)" : value, Font.PLAIN, 13, Ui.INK));
+            if (role != null) text.add(Ui.label(role, Font.BOLD, 11, value.equals(owner) ? Ui.BLUE : Ui.RED));
+            JPanel row = new Ui.Round(new BorderLayout(9, 0), value.equals(to) ? Ui.PURPLE_BACK : Color.WHITE,
+                    selected && l.hasFocus() ? Ui.MUTED : null, 10);
+            row.setBorder(BorderFactory.createEmptyBorder(3, 10, 3, 6));
+            row.add(icon, BorderLayout.WEST);
+            row.add(text);
+            return row;
         });
         right.add(Ui.scroll(memberList, Color.WHITE));
+        right.add(manageButton, BorderLayout.SOUTH);
 
         JPanel chat = new JPanel(new BorderLayout());
         chat.add(head, BorderLayout.NORTH);
@@ -417,23 +440,25 @@ public class Client extends JFrame {
 
     /** Đồng bộ các nút và nhãn theo trạng thái hiện tại. */
     void update() {
-        boolean ready = room != null && !busy;
+        boolean ready = room != null && !busy, silent = muted.contains(me);
         centerCards.show(center, room == null ? "empty" : "room");
         header.setText(room == null ? "" : room);
         header.setToolTipText(room);
-        noRooms.setVisible(rooms.isEmpty());
+        noRooms.setVisible(rooms.isEmpty() && inviteBox.getComponentCount() == 0);
+        manageButton.setVisible(isOwner());
+        memberList.setToolTipText(isOwner() ? "Bấm vào một người để nhắn riêng hoặc quản lý" : "Bấm vào một người để nhắn riêng");
         sub.setText(busy ? "Đang chuyển phòng..." :
                 typingUsers.isEmpty() ? members.size() + " người trực tuyến" :
                 String.join(", ", typingUsers) + " đang gõ...");
         codeButton.setText(roomCode.isEmpty() ? " " : roomCode);
         memberTitle.setText("ĐANG TRỰC TUYẾN (" + members.size() + ")");
-        input.setEnabled(ready);
-        sendButton.setEnabled(ready);
+        input.setEnabled(ready && !silent);
+        sendButton.setEnabled(ready && !silent);
         leaveButton.setEnabled(ready);
-        uploadButton.setEnabled(ready);
+        uploadButton.setEnabled(ready && !silent);
         downloadButton.setEnabled(ready);
         sendButton.setBackground(to == null ? Ui.BLUE : Ui.PURPLE);
-        input.setHint(to == null ? "Nhắn cho cả phòng" : "Nhắn riêng cho " + to);
+        input.setHint(silent ? "Bạn đang bị tắt tiếng" : to == null ? "Nhắn cho cả phòng" : "Nhắn riêng cho " + to);
         targetBar.setVisible(to != null);
         target.setText(to == null ? "" : "Chỉ " + to + " thấy tin này");
         olderButton.setVisible(oldest > 1);
@@ -568,8 +593,12 @@ public class Client extends JFrame {
         busy = finding = false;
         rooms.clear();
         members.clear();
+        muted.clear();
+        inviteBox.removeAll();
+        emptyNote.setText(" ");
+        retry = null;
         view.clear();
-        me = roomCode = "";
+        me = roomCode = owner = "";
         codeField.setText("");
         unread = 0;
         showTitle();
@@ -616,6 +645,7 @@ public class Client extends JFrame {
                 saveDraft();
                 room = p[1];
                 entering = null;
+                emptyNote.setText(" ");
                 enterRoom();
                 focus(input);
                 break;
@@ -624,6 +654,30 @@ public class Client extends JFrame {
                 room = null;
                 members.clear();
                 enterRoom();
+                break;
+            case "ROLES": {
+                if (p.length < 3 || !p[1].equals(room)) break;
+                boolean silent = muted.contains(me);
+                owner = p[2];
+                muted.clear();
+                muted.addAll(Arrays.asList(p).subList(3, p.length));
+                if (silent && !muted.contains(me)) focus(input);
+                break;
+            }
+            case "INVITES": showInvites(p); break;
+            case "DONE":
+                retry = null;
+                note(p[1], false);
+                if (room == null) { // vừa xóa phòng
+                    emptyNote.setForeground(Ui.MUTED);
+                    emptyNote.setText(p[1]);
+                }
+                break;
+            case "RENAMED": renamed(p[1], p[2]); break;
+            case "REMOVED": // đến ngay sau LEFT
+                pending.clear();
+                emptyNote.setForeground(Ui.RED);
+                emptyNote.setText(p[2]);
                 break;
             case "PAGE": showPage(p); break;
             case "MSG": {
@@ -684,7 +738,9 @@ public class Client extends JFrame {
         to = null;
         busy = false;
         oldest = 1;
-        roomCode = "";
+        roomCode = owner = "";
+        muted.clear();
+        retry = null;
         view.clear();
         newButton.setVisible(false);
         loadDraft();
@@ -709,6 +765,7 @@ public class Client extends JFrame {
     }
 
     void error(String text) {
+        if (text.startsWith("TYPING:")) return; // phòng vừa đổi, không liên quan đến thao tác của người dùng
         olderButton.setEnabled(true);
         String[] asked = entering;
         String made = creating;
@@ -722,6 +779,9 @@ public class Client extends JFrame {
             note(text, true);
             return;
         }
+        java.util.function.Consumer<String> again = retry;
+        retry = null;
+        if (again != null) { SwingUtilities.invokeLater(() -> again.accept(text)); return; }
         boolean search = finding || asked != null;
         busy = finding = false;
         creating = null;
@@ -856,6 +916,117 @@ public class Client extends JFrame {
         creating = roomName;
         send("CREATE\t" + roomName + "\t" + password);
     }
+    // ---------- Quyền chủ phòng (server kiểm tra lại mọi lệnh) ----------
+
+    boolean isOwner() { return room != null && !busy && !me.isEmpty() && me.equals(owner); }
+
+    /** Gửi lệnh quản lý; again được gọi kèm lỗi nếu server từ chối. */
+    private void manage(String line, java.util.function.Consumer<String> again) {
+        if (!isOwner()) return; // có thể vừa mất quyền trong lúc hộp thoại đang mở
+        retry = again;
+        send(line);
+    }
+    JPopupMenu memberMenu(String user) {
+        JPopupMenu menu = new JPopupMenu();
+        Ui.item(menu, "Nhắn riêng", Ui.INK, () -> target(user));
+        menu.addSeparator();
+        if (muted.contains(user)) Ui.item(menu, "Bỏ tắt tiếng", Ui.INK, () -> mute(user, 0));
+        else {
+            Ui.item(menu, "Tắt tiếng 5 phút", Ui.INK, () -> mute(user, 300));
+            Ui.item(menu, "Tắt tiếng 1 giờ", Ui.INK, () -> mute(user, 3600));
+            Ui.item(menu, "Tắt tiếng 1 ngày", Ui.INK, () -> mute(user, 86400));
+        }
+        Ui.item(menu, "Chuyển quyền chủ phòng", Ui.INK, () -> {
+            if (confirm("Chuyển quyền cho " + user + "?", "Bạn sẽ trở thành thành viên thường.", "Chuyển quyền")) manage("TRANSFER\t" + user, null);
+        });
+        menu.addSeparator();
+        Ui.item(menu, "Đuổi khỏi phòng", Ui.RED, () -> {
+            if (danger("Đuổi " + user + "?", "Người này chỉ vào lại được khi bạn mời.", "Đuổi")) manage("KICK\t" + user, null);
+        });
+        Rectangle r = memberList.getCellBounds(memberList.getSelectedIndex(), memberList.getSelectedIndex());
+        if (r != null) menu.show(memberList, 10, r.y + r.height);
+        return menu;
+    }
+    private void mute(String user, int seconds) { manage("MUTE\t" + user + "\t" + seconds, null); }
+
+    JPopupMenu manageMenu() {
+        JPopupMenu menu = new JPopupMenu();
+        Ui.item(menu, "Mời thành viên", Ui.INK, () -> invite("", null));
+        Ui.item(menu, "Đổi tên phòng", Ui.INK, () -> rename(room, null));
+        Ui.item(menu, "Đổi mật khẩu phòng", Ui.INK, this::changePassword);
+        menu.addSeparator();
+        Ui.item(menu, "Xóa phòng", Ui.RED, () -> {
+            if (danger("Xóa phòng " + room + "?", "Mọi thành viên sẽ không xem được phòng này nữa.", "Xóa phòng")) manage("DELETE", null);
+        });
+        menu.show(manageButton, 0, -menu.getPreferredSize().height - 4);
+        return menu;
+    }
+    private void invite(String user, String error) {
+        if (!isOwner()) return;
+        JTextField field = new JTextField(user);
+        prompt = new Prompt(this, "Mời thành viên", "Người được mời vào phòng mà không cần mật khẩu.", "Mời")
+                .field("Tên tài khoản", field)
+                .check(() -> !clean(field.getText()).matches(Server.NAME) ? "Hãy nhập đúng tên tài khoản" : null);
+        if (answered(error)) manage("INVITE\t" + clean(field.getText()), text -> invite(field.getText(), text));
+    }
+    private void rename(String roomName, String error) {
+        if (!isOwner()) return;
+        JTextField field = new JTextField(roomName);
+        prompt = new Prompt(this, "Đổi tên phòng", "Mã phòng, thành viên và lịch sử chat được giữ nguyên.", "Đổi tên")
+                .field("Tên mới", field)
+                .check(() -> !clean(field.getText()).matches(Server.NAME) ? "Tên phòng gồm 1-20 chữ, số, dấu cách, _ hoặc -"
+                        : clean(field.getText()).equals(room) ? "Tên mới trùng với tên hiện tại" : null);
+        if (answered(error)) manage("RENAME\t" + clean(field.getText()), text -> rename(field.getText(), text));
+    }
+    private void changePassword() {
+        if (!isOwner()) return;
+        JPasswordField first = new JPasswordField(), second = new JPasswordField();
+        prompt = new Prompt(this, "Đổi mật khẩu phòng", "Người đã tham gia không phải nhập lại mật khẩu.", "Đổi mật khẩu")
+                .field("Mật khẩu mới (ít nhất 4 ký tự)", first).field("Nhập lại mật khẩu mới", second)
+                .check(() -> first.getPassword().length < 4 ? "Mật khẩu phòng cần ít nhất 4 ký tự"
+                        : !Arrays.equals(first.getPassword(), second.getPassword()) ? "Hai mật khẩu không giống nhau" : null);
+        if (answered(null)) manage("PASSWORD\t" + passwordField(new String(first.getPassword())), null);
+    }
+    private boolean danger(String title, String text, String action) {
+        prompt = new Prompt(this, title, text, action);
+        prompt.ok.setBackground(Ui.RED);
+        return answered(null);
+    }
+    /** Phòng đổi tên: bản nháp và tin đang chờ xác nhận đi theo tên mới. */
+    private void renamed(String from, String name) {
+        if (from.equals(room)) {
+            saveDraft();
+            room = name;
+        }
+        String old = from + "\t";
+        for (String k : new ArrayList<>(drafts.keySet()))
+            if (k.startsWith(old)) drafts.put(name + "\t" + k.substring(old.length()), drafts.remove(k));
+        for (String[] x : pending) if (x[0].startsWith(old)) x[0] = name + "\t" + x[0].substring(old.length());
+    }
+    /** INVITES mã tên mã tên... Mỗi lời mời là một nút trong cột trái. */
+    private void showInvites(String[] p) {
+        inviteBox.removeAll();
+        for (int i = 1; i + 1 < p.length && i < 7; i += 2) { // tối đa ba lời mời một lúc
+            String code = p[i], roomName = p[i + 1];
+            JButton[] b = new JButton[1];
+            b[0] = Ui.button("Lời mời: " + roomName, Ui.PURPLE, Color.WHITE, () -> inviteMenu(b[0], code, roomName));
+            b[0].setToolTipText("Bạn được mời vào phòng " + roomName);
+            b[0].setHorizontalAlignment(SwingConstants.LEFT);
+            b[0].setBorder(BorderFactory.createEmptyBorder(9, 10, 9, 10));
+            b[0].setMaximumSize(new Dimension(Integer.MAX_VALUE, b[0].getPreferredSize().height));
+            inviteBox.add(b[0]);
+            inviteBox.add(Box.createVerticalStrut(6));
+        }
+        inviteBox.revalidate();
+        inviteBox.repaint();
+    }
+    private void inviteMenu(JButton from, String code, String roomName) {
+        JPopupMenu menu = new JPopupMenu();
+        Ui.item(menu, "Vào phòng", Ui.INK, () -> enter(code, roomName, ""));
+        Ui.item(menu, "Từ chối lời mời", Ui.RED, () -> send("DECLINE\t" + code));
+        menu.show(from, 0, from.getHeight() + 2);
+    }
+
     boolean confirm(String title, String text, String action) {
         prompt = new Prompt(this, title, text, action);
         return answered(null);

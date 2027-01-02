@@ -516,8 +516,6 @@ void disconnect(String reason, boolean error) {
     void send(String line) {
         ClientLink current = link;
         if (current != null) current.send(line);
-        PrintWriter writer = out;
-        if (writer != null) writeFrame(writer, line);
     }
 
     static void writeFrame(PrintWriter writer, String line) {

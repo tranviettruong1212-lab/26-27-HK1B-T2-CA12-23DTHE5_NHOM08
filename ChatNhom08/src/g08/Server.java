@@ -24,6 +24,30 @@ public class Server {
     static final Map<String, String> users = new ConcurrentHashMap<>(); // tên -> salt:hash
 
     static final Set<Session> all = ConcurrentHashMap.newKeySet();
+
+    enum SessionStatus { CONNECTED, LOGGED_IN }
+
+    static final class SessionInfo {
+        final String username, ip;
+        final SessionStatus status;
+
+        private SessionInfo(Session session) {
+            username = session.user == null ? "" : session.user;
+            ip = session.ip;
+            status = session.user == null ? SessionStatus.CONNECTED : SessionStatus.LOGGED_IN;
+        }
+    }
+
+    /** Immutable active rows for the monitor. No DNS, socket I/O or UI callbacks under the lock. */
+    static List<SessionInfo> sessionSnapshot() {
+        synchronized (all) {
+            List<SessionInfo> rows = new ArrayList<>(all.size());
+            for (Session session : all)
+                if (!session.closed) rows.add(new SessionInfo(session));
+            return Collections.unmodifiableList(rows);
+        }
+    }
+
     static volatile java.util.function.Consumer<String> sink = System.out::println;
     private static final java.util.concurrent.atomic.AtomicBoolean changing =
             new java.util.concurrent.atomic.AtomicBoolean();
@@ -81,7 +105,11 @@ public class Server {
         private long lastTyping;
         long windowStart;
         int count;
-        Session(Socket socket) { this.socket = socket; }
+        private final String ip;
+        Session(Socket socket) {
+            this.socket = socket;
+            ip = socket.getInetAddress().getHostAddress();
+        }
 
         /** Không chặn: client quá chậm thì bị ngắt, không làm nghẽn cả phòng. */
         void send(String line) { enqueue(line); }
@@ -103,7 +131,7 @@ public class Server {
         void close() {
             synchronized (this) {
                 if (closed) return;
-                closed = true;
+                synchronized (all) { closed = true; }
                 queue.clear();
                 if (writer != null) writer.interrupt();
                 ThreadPoolExecutor closer = disconnects;
@@ -124,33 +152,36 @@ public class Server {
                 }
             }, "chat-server-writer");
             synchronized (this) {
-                if (closed) { all.remove(this); return; }
+                if (closed) return;
                 writer = output;
-                all.add(this);
+                synchronized (all) { all.add(this); }
                 writer.start();
             }
-            log("Kết nối mới " + socket.getRemoteSocketAddress());
+            log("Kết nối mới " + ip);
             try {
                 socket.setSoTimeout(30000); // heartbeat: 30 giây im lặng là mất kết nối
                 Reader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
                 String line;
                 while (!socket.isClosed() && (line = readLine(in)) != null) {
-                    if ("LOGOUT".equals(line)) break;
+                    if ("LOGOUT".equals(line)) {
+                        if (user != null) log(user + " đăng xuất");
+                        break;
+                    }
                     handle(line.split("\t", -1));
                 }
             } catch (IOException e) {
-                log("Lỗi kết nối " + user + ": " + e.getMessage());
+                log((e instanceof SocketTimeoutException ? "Hết hạn phiên " : "Lỗi kết nối ") + ip);
             } finally {
                 close();
                 try {
                     leave();
                 } finally {
                     if (user != null) online.remove(user, this);
-                    all.remove(this);
+                    synchronized (all) { all.remove(this); }
                 }
                 try { output.join(); }
                 catch (InterruptedException stop) { Thread.currentThread().interrupt(); }
-                log("Đã ngắt " + (user == null ? socket.getRemoteSocketAddress() : user));
+                log("Đã ngắt " + (user == null ? ip : user));
             }
         }
 
@@ -238,7 +269,7 @@ public class Server {
                 send("ERR\tTài khoản đang đăng nhập");
                 return;
             }
-            user = name;
+            synchronized (all) { user = name; }
             log(name + " đăng nhập");
             send("OK\t" + name);
             send(roomList());

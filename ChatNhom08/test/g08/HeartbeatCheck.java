@@ -66,6 +66,8 @@ public final class HeartbeatCheck {
             double seconds = (System.nanoTime()-start)/1e9;
             thread.join(3000);
             check(!thread.isAlive() && seconds >= 29 && seconds < 39,"server timeout");
+            check(Server.sessionSnapshot().stream().noneMatch(row ->
+                    row.status == Server.SessionStatus.CONNECTED), "timed out session still visible");
             System.out.printf("silent client=%.3fs%n",seconds);
         }
     }
@@ -104,7 +106,7 @@ public final class HeartbeatCheck {
             client.get();
             server.get();
             idle.get();
-            check(Server.all.isEmpty() && Server.online.isEmpty(),"sessions leaked");
+            check(Server.sessionSnapshot().isEmpty() && Server.all.isEmpty() && Server.online.isEmpty(),"sessions leaked");
             System.out.println("PASS heartbeat");
         } finally { pool.shutdownNow(); }
     }

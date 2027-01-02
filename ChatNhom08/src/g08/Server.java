@@ -23,6 +23,24 @@ public class Server {
     static final Map<String, Room> rooms = new ConcurrentHashMap<>();
     static final Map<String, String> users = new ConcurrentHashMap<>(); // tên -> salt:hash
 
+    /** Mã phòng: 6 ký tự, bỏ các ký tự dễ nhầm như 0/O, 1/I/L. */
+    static final String CODE = "[A-HJKMNP-Z2-9]{6}";
+    private static final String CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    private static final java.security.SecureRandom random = new java.security.SecureRandom();
+    private static final Set<String> codes = ConcurrentHashMap.newKeySet();
+
+    static String newCode() {
+        while (true) {
+            StringBuilder b = new StringBuilder();
+            for (int i = 0; i < 6; i++) b.append(CODE_CHARS.charAt(random.nextInt(CODE_CHARS.length())));
+            if (codes.add(b.toString())) return b.toString();
+        }
+    }
+    static Room findRoom(String code) {
+        for (Room r : rooms.values()) if (r.code.equals(code)) return r;
+        return null;
+    }
+
     static final Set<Session> all = ConcurrentHashMap.newKeySet();
 
     enum SessionStatus { CONNECTED, LOGGED_IN }
@@ -58,11 +76,14 @@ public class Server {
     }
 
     static class Room {
-        final String name, secret; // secret rỗng = phòng công khai
+        final String name, secret, code; // secret rỗng = phòng công khai
+        final Set<String> joined = ConcurrentHashMap.newKeySet(); // tài khoản đã tham gia, lần sau không cần mật khẩu
         final Set<Session> members = new HashSet<>();
         final List<String> history = new ArrayList<>();
         final Path file;
-        Room(String name, String secret) throws IOException {
+        Room(String name, String secret) throws IOException { this(name, secret, newCode()); }
+        Room(String name, String secret, String code) throws IOException {
+            this.code = code;
             this.name = name;
             this.secret = secret;
             StringBuilder hex = new StringBuilder();
@@ -207,27 +228,43 @@ public class Server {
             switch (cmd) {
                 case "CREATE":
                     if (!a.matches(NAME)) { send("ERR\tTên phòng không hợp lệ"); return; }
+                    if (b.length() < 4) { send("ERR\tMật khẩu phòng cần ít nhất 4 ký tự"); return; }
+                    Room created;
                     synchronized (rooms) {
                         if (rooms.containsKey(a)) { send("ERR\tPhòng đã tồn tại"); return; }
-                        String secret = b.isEmpty() ? "" : Passwords.hash(b);
-                        append(DATA.resolve("rooms.txt"), a + "\t" + secret);
-                        rooms.put(a, new Room(a, secret));
+                        created = new Room(a, Passwords.hash(b));
+                        append(DATA.resolve("room_codes.txt"), a + "\t" + created.code);
+                        append(DATA.resolve("rooms.txt"), a + "\t" + created.secret);
+                        rooms.put(a, created);
                     }
-                    for (Session s : online.values()) s.send(roomList());
+                    remember(created); // người tạo là thành viên đầu tiên
                     break;
+                case "FIND": { // tìm phòng bằng mã, chưa vào phòng
+                    Room found = lookup(a);
+                    if (found != null) send("FOUND\t" + found.code + "\t" + found.name + "\t"
+                            + (found.joined.contains(user) ? "MEMBER" : found.secret.isEmpty() ? "OPEN" : "LOCKED"));
+                    break;
+                }
+                case "ENTER": { // vào phòng bằng mã và mật khẩu
+                    Room found = lookup(a);
+                    if (found == null) return;
+                    if (!found.joined.contains(user) && !found.secret.isEmpty() && !Passwords.matches(b, found.secret)) {
+                        missed();
+                        send("ERR\tSai mật khẩu phòng");
+                        return;
+                    }
+                    enter(found);
+                    break;
+                }
                 case "JOIN":
                     Room next = rooms.get(a);
                     if (next == null) { send("ERR\tKhông có phòng này"); return; }
-                    if (!next.secret.isEmpty() && !Passwords.matches(b, next.secret)) { send("ERR\tSai mật khẩu phòng"); return; }
-                    leave();
-                    synchronized (next) { // lịch sử và tin mới không bị lẫn thứ tự
-                        room = next;
-                        next.members.add(this);
-                        send("JOINED\t" + a);
-                        send(next.page("new", Integer.MAX_VALUE));
-                        next.broadcast("INFO\t" + user + " đã vào phòng");
-                        next.updateMembers();
+                    // Phòng có mật khẩu: người chưa tham gia phải dùng ENTER với mã phòng
+                    if (!next.secret.isEmpty() && !next.joined.contains(user)) {
+                        send("ERR\tBạn chưa tham gia phòng này, hãy tìm bằng mã phòng");
+                        return;
                     }
+                    enter(next);
                     break;
                 case "LEAVE":
                     leave();
@@ -281,7 +318,50 @@ public class Server {
             synchronized (all) { user = name; }
             log(name + " đăng nhập");
             send("OK\t" + name);
-            send(roomList());
+            send(roomList(user));
+        }
+
+        private int misses;
+        private long missStart;
+
+        /** Chống dò mã và mật khẩu phòng: sai 5 lần trong một phút thì phải chờ. */
+        private Room lookup(String code) {
+            if (misses >= 5 && System.nanoTime() - missStart < TimeUnit.MINUTES.toNanos(1)) {
+                send("ERR\tBạn nhập sai quá nhiều lần, hãy thử lại sau một phút");
+                return null;
+            }
+            Room found = findRoom(code);
+            if (found == null) {
+                missed();
+                send("ERR\tKhông tìm thấy phòng có mã này");
+            }
+            return found;
+        }
+        private void missed() {
+            long now = System.nanoTime();
+            if (misses == 0 || now - missStart >= TimeUnit.MINUTES.toNanos(1)) { missStart = now; misses = 0; }
+            misses++;
+        }
+
+        private void enter(Room next) throws IOException {
+            leave();
+            synchronized (next) { // lịch sử và tin mới không bị lẫn thứ tự
+                room = next;
+                next.members.add(this);
+                send("JOINED\t" + next.name);
+                send("CODE\t" + next.name + "\t" + next.code);
+                send(next.page("new", Integer.MAX_VALUE));
+                next.broadcast("INFO\t" + user + " đã vào phòng");
+                next.updateMembers();
+            }
+            if (!next.joined.contains(user)) remember(next);
+        }
+
+        /** Ghi nhận tài khoản đã tham gia phòng và cập nhật danh sách phòng của riêng tài khoản đó. */
+        private void remember(Room r) throws IOException {
+            append(DATA.resolve("room_members.txt"), r.name + "\t" + user);
+            r.joined.add(user);
+            send(roomList(user));
         }
 
         private boolean live() {
@@ -405,9 +485,10 @@ public class Server {
         return null;
     }
     static String clean(String s) { return s.replaceAll("\\p{Cntrl}", " "); }
-    static String roomList() {
+    /** Chỉ gồm các phòng tài khoản này đã tham gia. */
+    static String roomList(String user) {
         StringBuilder b = new StringBuilder("ROOMS");
-        for (Room r : rooms.values()) b.append('\t').append(r.name).append(r.secret.isEmpty() ? "" : "*");
+        for (Room r : rooms.values()) if (r.joined.contains(user)) b.append('\t').append(r.name).append(r.secret.isEmpty() ? "" : "*");
         return b.toString();
     }
     static synchronized void append(Path file, String line) throws IOException {
@@ -425,9 +506,37 @@ public class Server {
                 users.put(p[0], p[1]);
             }
         if (!Files.exists(r)) append(r, "Sảnh chung\t");
+        Path c = DATA.resolve("room_codes.txt"), m = DATA.resolve("room_members.txt");
+        Map<String, String> saved = new HashMap<>();
+        if (Files.exists(c))
+            for (String l : Files.readAllLines(c, StandardCharsets.UTF_8)) {
+                String[] p = l.split("\t", -1);
+                saved.put(p[0], p[1]);
+            }
+        codes.clear();
+        codes.addAll(saved.values());
         for (String l : Files.readAllLines(r, StandardCharsets.UTF_8)) {
             String[] p = l.split("\t", -1);
-            rooms.put(p[0], new Room(p[0], p[1]));
+            String code = saved.get(p[0]);
+            if (code == null) { // phòng tạo từ phiên bản chưa có mã
+                code = newCode();
+                append(c, p[0] + "\t" + code);
+            }
+            rooms.put(p[0], new Room(p[0], p[1], code));
+        }
+        if (Files.exists(m)) {
+            for (String l : Files.readAllLines(m, StandardCharsets.UTF_8)) {
+                String[] p = l.split("\t", -1);
+                if (rooms.containsKey(p[0])) rooms.get(p[0]).joined.add(p[1]);
+            }
+        } else { // lần đầu nâng cấp: ai từng nhắn trong phòng thì coi là đã tham gia
+            List<String> rows = new ArrayList<>();
+            for (Room old : rooms.values())
+                for (String row : old.history) {
+                    String sender = row.split("\u001f", 4)[2];
+                    if (users.containsKey(sender) && old.joined.add(sender)) rows.add(old.name + "\t" + sender);
+                }
+            Files.write(m, rows, StandardCharsets.UTF_8);
         }
     }
 

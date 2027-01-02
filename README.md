@@ -58,7 +58,7 @@ Các mục sau mô tả mã nguồn tại `84f179a`, không phải kết quả n
 - Đăng ký/đăng nhập, tạo/vào/rời phòng, chat nhóm và nhắn riêng.
 - Xem thành viên và tải tối đa 50 tin mỗi trang. Server có hàng đợi riêng cho từng Client và giới hạn 5 tin trong 3 giây.
 - Mật khẩu tài khoản và phòng được băm bằng PBKDF2 với salt. Kết nối chưa dùng TLS nên mật khẩu và tin nhắn đi qua mạng ở dạng rõ.
-- Server tạo `data/`: `users.txt` lưu tài khoản, `profiles.txt` lưu thông tin đăng ký (họ tên, email, số điện thoại, ngày sinh), `rooms.txt` lưu phòng, `room_<mã hex tên phòng>.log` lưu lịch sử nhóm. Tin riêng không được lưu.
+- Server tạo `data/`: `users.txt` lưu tài khoản, `profiles.txt` lưu thông tin đăng ký (họ tên, email, số điện thoại, ngày sinh), `rooms.txt` lưu phòng, `room_codes.txt` lưu mã phòng, `room_members.txt` lưu tài khoản đã tham gia từng phòng, `room_<mã hex tên phòng>.log` lưu lịch sử nhóm. Tin riêng không được lưu.
 
 ## Chức năng dự kiến hoặc đang hoàn thiện
 
@@ -92,6 +92,8 @@ Xem [hướng dẫn chạy](ChatNhom08/README.md). Thực hiện trong thư mụ
 
 ## Giao thức và giới hạn hiện tại
 
-Thông điệp là một dòng UTF-8, các trường cách nhau bằng Tab. Các lệnh hiện có gồm `REGISTER`, `LOGIN`, `CREATE`, `JOIN`, `LEAVE`, `MSG`, `PM`, `OLDER` và `PING`; phản hồi gồm `OK`, `ERR`, `ROOMS`, `MEMBERS`, `JOINED`, `LEFT`, `PAGE`, `MSG`, `INFO` và `PONG`.
+Thông điệp là một dòng UTF-8, các trường cách nhau bằng Tab. Các lệnh hiện có gồm `REGISTER`, `LOGIN`, `CREATE`, `FIND`, `ENTER`, `JOIN`, `LEAVE`, `MSG`, `PM`, `OLDER` và `PING`; phản hồi gồm `OK`, `ERR`, `ROOMS`, `MEMBERS`, `FOUND`, `CODE`, `JOINED`, `LEFT`, `PAGE`, `MSG`, `INFO` và `PONG`.
+
+Phòng mới phải có mật khẩu và được Server cấp mã 6 ký tự. `FIND <mã>` trả về tên phòng, `ENTER <mã> <mật khẩu>` để vào lần đầu. Sau đó tài khoản được ghi nhận là thành viên: phòng xuất hiện trong `ROOMS` của riêng tài khoản đó và `JOIN <tên phòng>` không cần mật khẩu.
 
 Client gửi `PING` mỗi 10 giây. Server đặt thời gian chờ đọc là 30 giây. Trong mỗi bản ghi tin nhắn, mã tin, thời gian, người gửi và nội dung được phân cách bằng U+001F.

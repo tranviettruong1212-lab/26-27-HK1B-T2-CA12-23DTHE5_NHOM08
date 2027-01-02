@@ -25,6 +25,8 @@ public class Client extends JFrame {
     final Ui.HintField phone = new Ui.HintField(), birthday = new Ui.HintField();
     final JPasswordField newPass = new JPasswordField(), newPass2 = new JPasswordField();
     final JLabel registerNote = Ui.label(" ", Font.PLAIN, 12, Ui.RED);
+    final Ui.HintField codeField = new Ui.HintField(); // tìm phòng bằng mã
+    String roomCode = ""; // mã của phòng đang mở
     boolean registering; // đang ở màn hình đăng ký
     final JLabel loginNote = Ui.label(" ", Font.PLAIN, 12, Ui.RED), notice = Ui.label(" ", Font.PLAIN, 12, Ui.MUTED);
     final JLabel header = Ui.label("", Font.BOLD, 17, Ui.INK), sub = Ui.label("", Font.PLAIN, 12, Ui.MUTED);
@@ -46,6 +48,7 @@ public class Client extends JFrame {
     final JButton newButton = Ui.button("↓ Có tin nhắn mới", Ui.BLUE, Color.WHITE, this::toBottom);
     final JButton uploadButton = Ui.button("Gửi tệp", Ui.LINE, Ui.INK, files::chooseUpload);
     final JButton downloadButton = Ui.button("Tải tệp", Ui.LINE, Ui.INK, files::chooseDownload);
+    final JButton codeButton = Ui.button(" ", Ui.LINE, Ui.INK, this::copyCode);
     final JButton leaveButton = Ui.button("Rời phòng", Ui.LINE, Ui.INK, this::leave);
     final JButton sendButton = Ui.button("Gửi", Ui.BLUE, Color.WHITE, this::sendMessage);
     final MessageView view = new MessageView(olderButton);
@@ -54,7 +57,7 @@ public class Client extends JFrame {
     final javax.swing.Timer noticeTimer = new javax.swing.Timer(6000, e -> notice.setText(" "));
 
     String me = "", room, to; // to = người nhận riêng, null = gửi cả phòng
-    String creating, creatingPass; // phòng vừa tạo, tự vào khi có trong danh sách
+    String creating; // phòng vừa tạo, tự vào khi có trong danh sách
     boolean busy, connecting; // busy = đang chờ trả lời JOIN/LEAVE
     int oldest = 1, lastExtent, lastMax;
     boolean follow = true; // đang bám theo tin mới nhất
@@ -173,7 +176,7 @@ public class Client extends JFrame {
         page.add(sidebar(), BorderLayout.WEST);
         JPanel empty = new JPanel(new GridBagLayout());
         empty.setBackground(Ui.BACK);
-        empty.add(Ui.label("Chọn một phòng bên trái để bắt đầu trò chuyện", Font.PLAIN, 15, Ui.MUTED));
+        empty.add(Ui.label("Chọn phòng bên trái, hoặc nhập mã phòng để tìm phòng mới", Font.PLAIN, 15, Ui.MUTED));
         center.add(empty, "empty");
         center.add(roomScreen(), "room");
         page.add(center);
@@ -189,7 +192,20 @@ public class Client extends JFrame {
         profile.setIconTextGap(10);
         top.add(profile);
         top.add(Box.createVerticalStrut(20));
-        top.add(Ui.label("PHÒNG CHAT", Font.BOLD, 11, Ui.SIDE_TEXT));
+        top.add(Ui.label("TÌM PHÒNG", Font.BOLD, 11, Ui.SIDE_TEXT));
+        top.add(Box.createVerticalStrut(6));
+        codeField.setHint("Nhập mã phòng");
+        codeField.addActionListener(e -> find());
+        JPanel search = new JPanel(new BorderLayout(6, 0));
+        search.setOpaque(false);
+        search.add(Ui.field(codeField));
+        JButton findButton = Ui.button("Tìm", Ui.BLUE, Color.WHITE, this::find);
+        findButton.setBorder(BorderFactory.createEmptyBorder(9, 12, 9, 12));
+        search.add(findButton, BorderLayout.EAST);
+        top.add(search);
+        top.add(Box.createVerticalStrut(18));
+        top.add(Ui.label("PHÒNG ĐÃ THAM GIA", Font.BOLD, 11, Ui.SIDE_TEXT));
+        for (Component x : top.getComponents()) ((JComponent) x).setAlignmentX(LEFT_ALIGNMENT);
         side.add(top, BorderLayout.NORTH);
 
         list(roomList, Ui.SIDE, 38, () -> join(roomList.getSelectedValue()));
@@ -268,7 +284,14 @@ public class Client extends JFrame {
         right.setPreferredSize(new Dimension(190, 0));
         right.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 1, 0, 0, Ui.LINE),
                 BorderFactory.createEmptyBorder(18, 10, 10, 10)));
-        right.add(memberTitle, BorderLayout.NORTH);
+        JPanel info = new JPanel(new GridLayout(0, 1, 0, 6));
+        info.setOpaque(false);
+        info.add(Ui.label("MÃ PHÒNG (bấm để chép)", Font.BOLD, 11, Ui.MUTED));
+        codeButton.setFont(Ui.font(Font.BOLD, 16));
+        codeButton.setToolTipText("Sao chép mã phòng để gửi cho người khác");
+        info.add(codeButton);
+        info.add(memberTitle);
+        right.add(info, BorderLayout.NORTH);
         list(memberList, Color.WHITE, 42, () -> {
             String x = memberList.getSelectedValue();
             if (x != null && !x.equals(me)) target(x);
@@ -344,6 +367,7 @@ public class Client extends JFrame {
         sub.setText(busy ? "Đang chuyển phòng..." :
                 typingUsers.isEmpty() ? members.size() + " thành viên đang trực tuyến" :
                 String.join(", ", typingUsers) + " đang gõ...");
+        codeButton.setText(roomCode.isEmpty() ? " " : roomCode);
         memberTitle.setText("THÀNH VIÊN (" + members.size() + ")");
         input.setEnabled(ready);
         sendButton.setEnabled(ready);
@@ -481,7 +505,8 @@ void disconnect(String reason, boolean error) {
     rooms.clear();
     members.clear();
     view.clear();
-    me = "";
+    me = roomCode = "";
+    codeField.setText("");
     cards.show(screens, registering ? "register" : "login"); // mất mạng khi đang đăng ký thì giữ nguyên biểu mẫu
     note(unsure ? reason + ". Có tin chưa rõ đã gửi hay chưa." : reason, error);
     update();
@@ -510,6 +535,13 @@ void disconnect(String reason, boolean error) {
                 break;
             case "ERR": error(p[1]); break;
             case "ROOMS": showRooms(Arrays.asList(p).subList(1, p.length)); break;
+            case "FOUND": // hỏi mật khẩu sau khi xử lý xong khung tin này
+                codeField.setText("");
+                SwingUtilities.invokeLater(() -> found(p[1], p[2], p[3]));
+                break;
+            case "CODE":
+                if (p[1].equals(room)) roomCode = p[2];
+                break;
             case "JOINED":
                 saveDraft();
                 room = p[1];
@@ -561,10 +593,10 @@ void disconnect(String reason, boolean error) {
         rooms.clear();
         for (String x : sorted) rooms.addElement(x);
         roomList.setSelectedValue(selected, false);
-        if (creating != null && (names.contains(creating) || names.contains(creating + "*"))) {
+        if (creating != null && names.contains(creating + "*")) {
             String x = creating;
             creating = null;
-            sendJoin(x, creatingPass);
+            sendJoin(x);
         }
     }
 
@@ -575,6 +607,7 @@ void disconnect(String reason, boolean error) {
         to = null;
         busy = false;
         oldest = 1;
+        roomCode = "";
         view.clear();
         newButton.setVisible(false);
         loadDraft();
@@ -599,8 +632,9 @@ void disconnect(String reason, boolean error) {
     }
 
     void error(String text) {
-        note(text, true);
         olderButton.setEnabled(true);
+        if (me.isEmpty() || room != null) note(text, true);
+        else SwingUtilities.invokeLater(() -> warn(text));
         boolean sending = false;
         for (String x : SEND_ERRORS) sending |= text.startsWith(x);
         if (sending && !pending.isEmpty()) { // server trả lời theo đúng thứ tự gửi
@@ -674,23 +708,50 @@ void disconnect(String reason, boolean error) {
     }
     void join(String value) {
         if (value == null || busy || plain(value).equals(room)) return;
-        String password = "";
-        if (value.endsWith("*")) {
-            JPasswordField field = new JPasswordField(16);
-            if (!ask("Vào phòng " + plain(value), field, "Mật khẩu phòng", field)) return;
-            password = new String(field.getPassword());
-        }
-        sendJoin(plain(value), password);
+        sendJoin(plain(value)); // danh sách chỉ gồm phòng đã tham gia nên không cần mật khẩu
     }
-    void sendJoin(String roomName, String password) {
+    void sendJoin(String roomName) {
         busy = true; // khóa gửi tới khi nhận JOINED hoặc lỗi
         update();
-        send("JOIN\t" + roomName + "\t" + passwordField(password));
+        send("JOIN\t" + roomName + "\t");
+    }
+    /** Tìm phòng bằng mã. Chấp nhận chữ thường và khoảng trắng khi người dùng dán mã. */
+    void find() {
+        String code = codeField.getText().replaceAll("\\s", "").toUpperCase(Locale.ROOT);
+        if (!code.matches(Server.CODE)) { warn("Mã phòng gồm 6 chữ và số, ví dụ: K7M2PX"); return; }
+        send("FIND\t" + code);
+    }
+    void found(String code, String roomName, String state) {
+        if (me.isEmpty() || busy) return;
+        if (state.equals("MEMBER")) { join(roomName); return; }
+        String password = "";
+        if (state.equals("LOCKED")) {
+            JPasswordField field = new JPasswordField(16);
+            if (!ask("Vào phòng " + roomName, field, "Mật khẩu phòng", field)) return;
+            password = new String(field.getPassword());
+        }
+        enter(code, password);
+    }
+    void enter(String code, String password) {
+        if (me.isEmpty() || busy) return; // có thể đã mất kết nối trong lúc nhập mật khẩu
+        busy = true;
+        update();
+        send("ENTER\t" + code + "\t" + passwordField(password));
+    }
+    void copyCode() {
+        if (roomCode.isEmpty()) return;
+        getToolkit().getSystemClipboard().setContents(new java.awt.datatransfer.StringSelection(roomCode), null);
+        note("Đã sao chép mã phòng " + roomCode, false);
+    }
+    /** Khi chưa mở phòng thì dòng thông báo cuối khung chat không hiện, nên dùng hộp thoại. */
+    void warn(String text) {
+        if (room != null) note(text, true);
+        else JOptionPane.showMessageDialog(this, text);
     }
     void create() {
         JTextField field = new JTextField(16);
         JPasswordField secret = new JPasswordField(16);
-        if (!ask("Tạo phòng mới", field, "Tên phòng", field, "Mật khẩu (để trống = công khai)", secret)) return;
+        if (!ask("Tạo phòng mới", field, "Tên phòng", field, "Mật khẩu (ít nhất 4 ký tự)", secret)) return;
         createRoom(clean(field.getText()), passwordField(new String(secret.getPassword())));
     }
     void createRoom(String roomName, String password) {
@@ -698,12 +759,15 @@ void disconnect(String reason, boolean error) {
             JOptionPane.showMessageDialog(this, "Tên phòng gồm 1-20 chữ, số, dấu cách, _ hoặc -");
             return;
         }
+        if (password.length() < 4) {
+            JOptionPane.showMessageDialog(this, "Mật khẩu phòng cần ít nhất 4 ký tự");
+            return;
+        }
         if (rooms.contains(roomName) || rooms.contains(roomName + "*")) {
             JOptionPane.showMessageDialog(this, "Phòng đã tồn tại");
             return;
         }
         creating = roomName;
-        creatingPass = password;
         send("CREATE\t" + roomName + "\t" + password);
     }
     private boolean ask(String title, JComponent first, Object... parts) {
